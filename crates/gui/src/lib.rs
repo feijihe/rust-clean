@@ -1,1 +1,1073 @@
-//! RustClean gui.
+extern crate gpui_kit as gpui;
+use gpui_kit::{
+    component::{
+        ActiveTheme, Theme, ThemeMode,
+        button::{Button, ButtonVariants},
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        v_flex,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use rc_core::{App as Software, Item, Risk, human};
+use rc_platform_windows as win;
+use rc_storage::{Record, Store};
+use rc_uninstaller as engine;
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+const NAV: [(&str, &str, &str); 6] = [
+    ("已安装软件", "Applications", "layout-grid"),
+    ("强制卸载", "Force removal", "folder-open"),
+    ("残留清理", "Leftovers", "scan-search"),
+    ("隔离区", "Quarantine", "archive"),
+    ("操作历史", "History", "clock"),
+    ("设置", "Settings", "settings"),
+];
+type Cx<'a> = Context<'a, Desk>;
+#[derive(Clone)]
+enum Pending {
+    Official(bool),
+    Move,
+    Restore(String),
+}
+struct Desk {
+    apps: Vec<Software>,
+    visible: Vec<usize>,
+    active: Option<Software>,
+    input: Entity<InputState>,
+    path: Entity<InputState>,
+    page: usize,
+    filter: usize,
+    sort: usize,
+    reverse: bool,
+    results: Vec<Item>,
+    checked: BTreeSet<usize>,
+    records: Vec<Record>,
+    status: String,
+    pending: Option<Pending>,
+    busy: bool,
+    cancel: Option<Arc<AtomicBool>>,
+    english: bool,
+}
+impl Desk {
+    fn tr(&self, zh: &'static str, en: &'static str) -> &'static str {
+        if self.english { en } else { zh }
+    }
+    fn new(target: Option<String>, w: &mut Window, cx: &mut Cx) -> Self {
+        let prefs = rc_storage::settings().unwrap_or_default();
+        let english = prefs.language == "en";
+        match prefs.theme.as_str() {
+            "dark" => Theme::change(ThemeMode::Dark, Some(w), cx),
+            "light" => Theme::change(ThemeMode::Light, Some(w), cx),
+            _ => Theme::sync_system_appearance(Some(w), cx),
+        }
+        let input = cx.new(|cx| {
+            InputState::new(w, cx).placeholder(if english {
+                "Search apps, publishers, paths"
+            } else {
+                "搜索名称、拼音、发布者或路径"
+            })
+        });
+        let path = cx.new(|cx| {
+            InputState::new(w, cx).placeholder(if english {
+                "App name or absolute path"
+            } else {
+                "输入软件名称或完整路径，也可拖入文件夹、EXE 或快捷方式"
+            })
+        });
+        cx.subscribe(&input, |this, input, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.refilter(&input.read(cx).value());
+                cx.notify()
+            }
+        })
+        .detach();
+        cx.subscribe(&path, |this, input, event, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.identify(input.read(cx).value().to_string(), cx)
+            }
+        })
+        .detach();
+        let mut this = Self {
+            apps: vec![],
+            visible: vec![],
+            active: None,
+            input,
+            path,
+            page: 0,
+            filter: 0,
+            sort: 0,
+            reverse: false,
+            results: vec![],
+            checked: BTreeSet::new(),
+            records: vec![],
+            status: String::new(),
+            pending: None,
+            busy: false,
+            cancel: None,
+            english,
+        };
+        this.load(target, cx);
+        this
+    }
+    fn task<T: Send + 'static>(
+        &mut self,
+        label: &str,
+        job: impl FnOnce() -> rc_core::Result<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Cx) + 'static,
+        cx: &mut Cx,
+    ) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.status = label.into();
+        self.pending = None;
+        cx.notify();
+        let job = cx.background_executor().spawn(async move { job() });
+        cx.spawn(async move |this, cx| {
+            let r = job.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                s.cancel = None;
+                s.status.clear();
+                match r {
+                    Ok(value) => done(s, value, cx),
+                    Err(e) => s.status = e,
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+    fn load(&mut self, target: Option<String>, cx: &mut Cx) {
+        self.task(
+            "读取安装记录…",
+            || Ok(win::list()),
+            move |s, apps, cx| {
+                s.apps = apps;
+                s.refilter(&s.input.read(cx).value());
+                s.active = None;
+                if let Some(q) = target {
+                    s.page = 1;
+                    s.identify(q, cx)
+                }
+            },
+            cx,
+        );
+    }
+    fn refilter(&mut self, q: &str) {
+        self.visible = self
+            .apps
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| {
+                a.matches(q)
+                    && match self.filter {
+                        1 => a.size_kb >= 1024 * 1024,
+                        2 => a.command.is_empty(),
+                        3 => a.missing(),
+                        _ => true,
+                    }
+            })
+            .map(|(i, _)| i)
+            .collect();
+        self.visible.sort_by(|i, j| {
+            let (a, b) = (&self.apps[*i], &self.apps[*j]);
+            match self.sort {
+                1 => b.size_kb.cmp(&a.size_kb),
+                2 => b.date.cmp(&a.date),
+                3 => a.publisher.cmp(&b.publisher),
+                _ => i.cmp(j),
+            }
+        });
+        if self.reverse {
+            self.visible.reverse()
+        }
+    }
+    fn navigate(&mut self, n: usize, cx: &mut Cx) {
+        if self.busy {
+            return;
+        }
+        self.page = n;
+        self.status.clear();
+        self.pending = None;
+        self.results.clear();
+        self.checked.clear();
+        self.active = None;
+        if n == 3 || n == 4 {
+            self.task(
+                "读取记录…",
+                move || Store::open()?.read(n == 3),
+                |s, rows, _| s.records = rows,
+                cx,
+            )
+        }
+        cx.notify()
+    }
+    fn identify(&mut self, q: String, cx: &mut Cx) {
+        if self.busy {
+            return;
+        }
+        self.pending = None;
+        match engine::identify(&q, &self.apps, self.page == 2) {
+            Ok(a) => {
+                self.active = Some(a);
+                self.scan(cx)
+            }
+            Err(e) => self.status = e,
+        }
+        cx.notify()
+    }
+    fn scan(&mut self, cx: &mut Cx) {
+        if self.busy {
+            return;
+        }
+        let Some(a) = self.active.clone() else { return };
+        self.page = 2;
+        self.results.clear();
+        self.checked.clear();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(cancel.clone());
+        let apps = self.apps.clone();
+        self.task(
+            "正在扫描关联目录…",
+            move || {
+                let rows = engine::discover(&a, &apps, &[], &cancel);
+                if cancel.load(Ordering::Relaxed) {
+                    Err("已取消扫描".into())
+                } else {
+                    Ok(rows)
+                }
+            },
+            |s, rows, _| {
+                s.results = rows;
+                s.status = format!(
+                    "找到 {} 项 · 请逐项核对，隔离不会释放磁盘空间",
+                    s.results.len()
+                );
+            },
+            cx,
+        )
+    }
+    fn pick(&mut self, files: bool, cx: &mut Cx) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files,
+            directories: !files,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && let Some(path) = paths.first()
+            {
+                let _ = this.update(cx, |s, cx| s.identify(path.display().to_string(), cx));
+            }
+        })
+        .detach()
+    }
+    fn execute(&mut self, cx: &mut Cx) {
+        if self.busy {
+            return;
+        }
+        match self.pending.take() {
+            Some(Pending::Official(deep)) => {
+                let Some(a) = self.active.clone() else { return };
+                self.task(
+                    "等待官方卸载程序…",
+                    move || engine::official(&a),
+                    move |s, msg, cx| {
+                        s.status = msg;
+                        if deep { s.scan(cx) } else { s.load(None, cx) }
+                    },
+                    cx,
+                )
+            }
+            Some(Pending::Move) => {
+                let Some(a) = self.active.clone() else { return };
+                let items: Vec<_> = self
+                    .checked
+                    .iter()
+                    .map(|&i| self.results[i].clone())
+                    .collect();
+                self.task(
+                    "正在隔离…",
+                    move || engine::quarantine(&a, &items),
+                    |s, _, cx| s.navigate(3, cx),
+                    cx,
+                )
+            }
+            Some(Pending::Restore(id)) => self.task(
+                "正在恢复…",
+                move || rc_quarantine::restore(&Store::open()?, &id),
+                |s, _, cx| s.navigate(3, cx),
+                cx,
+            ),
+            None => {}
+        }
+    }
+    fn row(&self, i: usize, cx: &mut Cx) -> Stateful<Div> {
+        let t = cx.theme();
+        let a = &self.apps[self.visible[i]];
+        let idx = self.visible[i];
+        let selected = self.active.as_ref().is_some_and(|b| a.id == b.id);
+        let hover = t.muted;
+        let mut r = h_flex()
+            .id(("app", i))
+            .w_full()
+            .h(px(58.))
+            .px_3()
+            .gap_3()
+            .border_b_1()
+            .border_color(t.border)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .when(selected, |s| s.bg(hover))
+            .child(
+                h_flex()
+                    .size(px(32.))
+                    .justify_center()
+                    .rounded_md()
+                    .bg(t.background)
+                    .border_1()
+                    .border_color(t.border)
+                    .child(ico("package")),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(a.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(t.muted_foreground)
+                            .child(a.publisher.clone()),
+                    ),
+            )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                if !s.busy {
+                    s.active = Some(s.apps[idx].clone());
+                    s.pending = None;
+                    s.status.clear();
+                    cx.notify()
+                }
+            }));
+        if self.active.is_none() {
+            r = r
+                .child(cell(a.version.clone(), 112.))
+                .child(cell(a.date.clone(), 90.))
+        }
+        r.child(cell(a.size(), 76.)).child(ico("chevron-right"))
+    }
+    fn software(&self, cx: &mut Cx) -> AnyElement {
+        let t = cx.theme();
+        let line = t.border;
+        let muted = t.muted_foreground;
+        let mut filters = h_flex().gap_1();
+        for (i, (z, e)) in [
+            ("全部", "All"),
+            ("大于 1 GB", "Large"),
+            ("无卸载命令", "No command"),
+            ("路径失效", "Missing"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            filters = filters.child(
+                Button::new(("filter", i))
+                    .label(self.tr(z, e))
+                    .ghost()
+                    .when(self.filter == i, |b| b.primary())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.filter = i;
+                        s.active = None;
+                        s.refilter(&s.input.read(cx).value());
+                        cx.notify()
+                    })),
+            )
+        }
+        let mut header = h_flex()
+            .h(px(36.))
+            .px_3()
+            .gap_3()
+            .bg(t.muted)
+            .text_color(muted)
+            .text_xs()
+            .child(
+                div()
+                    .flex_1()
+                    .child(self.tr("软件名称 / 发布者", "Application / Publisher")),
+            );
+        if self.active.is_none() {
+            header = header
+                .child(cell(self.tr("版本", "Version").into(), 112.))
+                .child(cell(self.tr("安装日期", "Installed").into(), 90.))
+        }
+        header = header.child(cell(self.tr("估算大小", "Size").into(), 104.));
+        let mut table = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .border_1()
+            .rounded_lg()
+            .border_color(line)
+            .overflow_hidden()
+            .child(header);
+        if self.visible.is_empty() {
+            table = table.child(div().p_6().text_color(muted).child(if self.busy {
+                "…"
+            } else {
+                self.tr("没有匹配的软件", "No matching applications")
+            }))
+        } else {
+            table = table.child(
+                uniform_list(
+                    "applications",
+                    self.visible.len(),
+                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                        range.map(|i| s.row(i, cx)).collect()
+                    }),
+                )
+                .flex_1(),
+            )
+        }
+        let mut body = h_flex()
+            .gap_3()
+            .flex_1()
+            .min_h_0()
+            .items_start()
+            .child(table);
+        if let Some(a) = &self.active {
+            let mut details = v_flex()
+                .id("details")
+                .w(px(295.))
+                .h_full()
+                .overflow_y_scroll()
+                .border_1()
+                .border_color(line)
+                .rounded_lg()
+                .p_4()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(self.tr("软件详情", "Details"))
+                        .child(
+                            Button::new("close")
+                                .ghost()
+                                .label("×")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.active = None;
+                                    s.pending = None;
+                                    cx.notify()
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(a.name.clone()),
+                )
+                .child(a.publisher.clone())
+                .child(format!(
+                    "{}   ·   {}   ·   {}",
+                    a.kind(),
+                    a.version,
+                    a.size()
+                ));
+            for (label, val) in [
+                ("安装位置", a.folder()),
+                ("卸载命令", a.command.clone()),
+                ("注册表", win::registry_path(a)),
+            ] {
+                details = details
+                    .child(div().text_xs().text_color(muted).child(label))
+                    .child(div().text_xs().child(if val.is_empty() {
+                        "—".into()
+                    } else {
+                        val.clone()
+                    }))
+                    .child(
+                        Button::new(label)
+                            .ghost()
+                            .label(self.tr("复制", "Copy"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(val.clone()))
+                            })),
+                    )
+            }
+            if let Some(p) = a.location.clone() {
+                details = details.child(
+                    Button::new("folder")
+                        .label(self.tr("打开目录", "Open folder"))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Err(e) = engine::open_folder(&p) {
+                                s.status = e
+                            }
+                            cx.notify()
+                        })),
+                )
+            }
+            details = details.child(
+                Button::new("scan")
+                    .label(self.tr("扫描关联文件", "Scan files"))
+                    .on_click(cx.listener(|s, _, _, cx| s.scan(cx))),
+            );
+            for (deep, label) in [
+                (true, self.tr("深度卸载", "Deep uninstall")),
+                (false, self.tr("标准卸载", "Standard uninstall")),
+            ] {
+                details = details.child(
+                    Button::new(label)
+                        .when(deep, |b| b.primary())
+                        .label(label)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(a) = &s.active {
+                                match engine::preview(a) {
+                                    Ok(_) => s.pending = Some(Pending::Official(deep)),
+                                    Err(e) => s.status = e,
+                                }
+                                cx.notify()
+                            }
+                        })),
+                )
+            }
+            body = body.child(details)
+        }
+        v_flex()
+            .size_full()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.input)))
+                    .child(
+                        Button::new("refresh")
+                            .label(self.tr("刷新", "Refresh"))
+                            .on_click(cx.listener(|s, _, _, cx| s.load(None, cx))),
+                    ),
+            )
+            .child(
+                h_flex().justify_between().child(filters).child(
+                    Button::new("sort")
+                        .ghost()
+                        .label(format!(
+                            "{}  ↓",
+                            if self.english {
+                                ["Name", "Size", "Date", "Vendor"][self.sort]
+                            } else {
+                                ["名称", "大小", "日期", "发布者"][self.sort]
+                            }
+                        ))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.sort = (s.sort + 1) % 4;
+                            s.refilter(&s.input.read(cx).value());
+                            cx.notify()
+                        })),
+                ),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    fn other(&self, cx: &mut Cx) -> AnyElement {
+        let t = cx.theme();
+        let border = t.border;
+        let muted = t.muted_foreground;
+        let mut panel = v_flex().size_full().gap_3();
+        if self.page == 1 || self.page == 2 {
+            panel = panel
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&self.path)))
+                        .child(
+                            Button::new("lookup")
+                                .primary()
+                                .label(self.tr("扫描", "Scan"))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.identify(s.path.read(cx).value().to_string(), cx)
+                                })),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("choose-dir")
+                                .label(self.tr("选择安装目录", "Select folder"))
+                                .on_click(cx.listener(|s, _, _, cx| s.pick(false, cx))),
+                        )
+                        .child(
+                            Button::new("choose-file")
+                                .label(self.tr("选择程序或快捷方式", "Select EXE or shortcut"))
+                                .on_click(cx.listener(|s, _, _, cx| s.pick(true, cx))),
+                        ),
+                );
+            if let Some(a) = &self.active {
+                panel = panel.child(
+                    h_flex()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(a.name.clone()),
+                        )
+                        .child(
+                            Button::new("isolate")
+                                .label(format!(
+                                    "{} ({})",
+                                    self.tr("隔离所选", "Quarantine"),
+                                    self.checked.len()
+                                ))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    if !s.checked.is_empty() {
+                                        s.pending = Some(Pending::Move)
+                                    }
+                                    cx.notify()
+                                })),
+                        ),
+                );
+                let list = uniform_list(
+                    "results",
+                    self.results.len(),
+                    cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|i| {
+                                let r = &s.results[i];
+                                let allowed = r.risk != Risk::Protected;
+                                let mark = if !allowed {
+                                    "lock"
+                                } else if s.checked.contains(&i) {
+                                    "square-check"
+                                } else {
+                                    "square"
+                                };
+                                h_flex()
+                                    .id(("result", i))
+                                    .w_full()
+                                    .h(px(65.))
+                                    .px_3()
+                                    .gap_3()
+                                    .border_b_1()
+                                    .border_color(border)
+                                    .cursor_pointer()
+                                    .child(ico(mark))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .child(r.path.display().to_string()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child(r.reason.clone()),
+                                            ),
+                                    )
+                                    .child(human(r.bytes))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if !s.busy && allowed {
+                                            if !s.checked.remove(&i) {
+                                                s.checked.insert(i);
+                                            }
+                                            s.pending = None;
+                                            cx.notify()
+                                        }
+                                    }))
+                            })
+                            .collect()
+                    }),
+                )
+                .flex_1();
+                panel = panel.child(list)
+            } else {
+                panel = panel.child(
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .border_1()
+                        .border_color(border)
+                        .rounded_lg()
+                        .child(ico("folder-open"))
+                        .child(self.tr(
+                            "拖入安装目录、程序或快捷方式",
+                            "Drop a folder, program or shortcut",
+                        ))
+                        .child(div().text_color(muted).child(self.tr(
+                            "先检查关联文件，再手动选择需要隔离的项目。",
+                            "Review related files before selecting items to move.",
+                        ))),
+                )
+            }
+        } else if self.page == 3 || self.page == 4 {
+            if self.records.is_empty() {
+                panel = panel.child(
+                    div()
+                        .text_color(muted)
+                        .child(self.tr("暂无记录", "No records")),
+                )
+            } else {
+                panel = panel.child(
+                    uniform_list(
+                        "records",
+                        self.records.len(),
+                        cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                            range
+                                .map(|i| {
+                                    let r = &s.records[i];
+                                    let id = r.id.clone();
+                                    h_flex()
+                                        .h(px(72.))
+                                        .border_b_1()
+                                        .border_color(border)
+                                        .gap_3()
+                                        .child(r.stage.clone())
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(div().truncate().child(r.source.clone()))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(muted)
+                                                        .truncate()
+                                                        .child(r.detail.clone()),
+                                                ),
+                                        )
+                                        .when(s.page == 3, |v| {
+                                            v.child(
+                                                Button::new(("restore", i))
+                                                    .label(s.tr("恢复", "Restore"))
+                                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                                        s.pending =
+                                                            Some(Pending::Restore(id.clone()));
+                                                        cx.notify()
+                                                    })),
+                                            )
+                                        })
+                                })
+                                .collect()
+                        }),
+                    )
+                    .flex_1(),
+                )
+            }
+        } else {
+            panel = panel.child(self.tr("外观", "Appearance"));
+            let mut themes = h_flex().gap_2();
+            for (k, z, e) in [
+                ("system", "跟随系统", "System"),
+                ("light", "浅色", "Light"),
+                ("dark", "深色", "Dark"),
+            ] {
+                themes = themes.child(Button::new(k).label(self.tr(z, e)).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        match k {
+                            "light" => Theme::change(ThemeMode::Light, Some(w), cx),
+                            "dark" => Theme::change(ThemeMode::Dark, Some(w), cx),
+                            _ => Theme::sync_system_appearance(Some(w), cx),
+                        }
+                        s.status = rc_storage::settings()
+                            .and_then(|mut p| {
+                                p.theme = k.into();
+                                rc_storage::save(&p)
+                            })
+                            .err()
+                            .unwrap_or_default();
+                        cx.notify()
+                    },
+                )))
+            }
+            panel = panel
+                .child(themes)
+                .child(
+                    Button::new("lang")
+                        .label("简体中文 / English")
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.english = !s.english;
+                            s.status = rc_storage::settings()
+                                .and_then(|mut p| {
+                                    p.language = if s.english { "en" } else { "zh-CN" }.into();
+                                    rc_storage::save(&p)
+                                })
+                                .err()
+                                .unwrap_or_default();
+                            cx.notify()
+                        })),
+                )
+                .child(
+                    div().text_color(muted).child(
+                        rc_storage::home()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default(),
+                    ),
+                )
+                .child(self.tr(
+                    "隔离仅移动文件，不自动永久删除。官方卸载操作无法通过隔离区撤销。",
+                    "Quarantine moves files. Vendor uninstallers cannot be rolled back here.",
+                ))
+        }
+        panel.into_any_element()
+    }
+}
+fn cell(s: String, width: f32) -> Div {
+    div().w(px(width)).text_xs().truncate().child(s)
+}
+fn ico(name: &str) -> impl IntoElement {
+    gpui_kit::component::Icon::default()
+        .path(format!("icons/{name}.svg"))
+        .size(px(16.))
+}
+impl Render for Desk {
+    fn render(&mut self, _: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        let t = cx.theme();
+        let (bg, fg, muted, line, hover) = (
+            t.background,
+            t.foreground,
+            t.muted_foreground,
+            t.border,
+            t.muted,
+        );
+        let side = if t.is_dark() {
+            rgb(0x131315)
+        } else {
+            rgb(0xfafafa)
+        };
+        let mut nav = v_flex()
+            .w(px(182.))
+            .flex_shrink_0()
+            .h_full()
+            .py_5()
+            .px_3()
+            .gap_1()
+            .bg(side)
+            .border_r_1()
+            .border_color(line)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .px_2()
+                    .mb_6()
+                    .child(
+                        h_flex()
+                            .size(px(30.))
+                            .rounded_lg()
+                            .justify_center()
+                            .bg(fg)
+                            .text_color(bg)
+                            .child(ico("package-minus")),
+                    )
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child("RustClean"),
+                    ),
+            );
+        for (i, (z, e, icon)) in NAV.iter().copied().enumerate() {
+            if i == 5 {
+                nav = nav.child(div().flex_1())
+            }
+            nav = nav.child(
+                h_flex()
+                    .id(("nav", i))
+                    .cursor_pointer()
+                    .rounded_md()
+                    .h(px(38.))
+                    .px_3()
+                    .gap_3()
+                    .hover(move |v| v.bg(hover))
+                    .when(self.page == i, |v| {
+                        v.bg(hover).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(ico(icon))
+                    .child(self.tr(z, e))
+                    .on_click(cx.listener(move |s, _, _, cx| s.navigate(i, cx))),
+            )
+        }
+        let (z, e, _) = NAV[self.page];
+        let mut main = v_flex().size_full().min_w_0().p_6().gap_4().child(
+            h_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.tr(z, e)),
+                )
+                .when(self.page == 0, |v| {
+                    v.child(
+                        div()
+                            .rounded_full()
+                            .bg(hover)
+                            .px_2()
+                            .text_xs()
+                            .child(self.visible.len().to_string()),
+                    )
+                }),
+        );
+        if let Some(p) = &self.pending {
+            let text = match p {
+                Pending::Official(_) => format!(
+                    "请先保存工作。官方卸载器可能删除个人数据，无法通过本工具撤销。\n{}",
+                    self.active
+                        .as_ref()
+                        .and_then(|a| engine::preview(a).ok())
+                        .unwrap_or_default()
+                ),
+                Pending::Move => format!(
+                    "核对以下路径，整个目录将被移至隔离区，可能包含个人数据。\n{}",
+                    self.checked
+                        .iter()
+                        .map(|&i| self.results[i].path.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+                Pending::Restore(id) => format!(
+                    "恢复至原位置，已有文件不会被覆盖。\n{}",
+                    self.records
+                        .iter()
+                        .find(|r| &r.id == id)
+                        .map(|r| r.source.clone())
+                        .unwrap_or_default()
+                ),
+            };
+            main = main
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.tr("确认操作", "Confirm action")),
+                )
+                .child(
+                    div()
+                        .id("confirm")
+                        .overflow_y_scroll()
+                        .flex_1()
+                        .border_1()
+                        .rounded_lg()
+                        .border_color(line)
+                        .p_4()
+                        .child(text),
+                )
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(
+                            Button::new("abort")
+                                .label(self.tr("取消", "Cancel"))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.pending = None;
+                                    cx.notify()
+                                })),
+                        )
+                        .child(
+                            Button::new("apply")
+                                .danger()
+                                .label(self.tr("确认执行", "Confirm"))
+                                .on_click(cx.listener(|s, _, _, cx| s.execute(cx))),
+                        ),
+                )
+        } else {
+            main = main.child(div().flex_1().min_h_0().child(if self.page == 0 {
+                self.software(cx)
+            } else {
+                self.other(cx)
+            }))
+        }
+        main = main.child(
+            h_flex()
+                .gap_2()
+                .min_h(px(22.))
+                .text_xs()
+                .text_color(muted)
+                .child(ico("shield-check"))
+                .child(div().flex_1().child(if self.status.is_empty() {
+                    self.tr(
+                        "本地运行   ·   清理前需确认",
+                        "Local only   ·   Review required",
+                    )
+                    .to_string()
+                } else {
+                    self.status.clone()
+                }))
+                .when(self.cancel.is_some(), |v| {
+                    v.child(
+                        Button::new("cancel")
+                            .label(self.tr("取消扫描", "Cancel"))
+                            .on_click(cx.listener(|s, _, _, _| {
+                                if let Some(c) = &s.cancel {
+                                    c.store(true, Ordering::Relaxed)
+                                }
+                            })),
+                    )
+                }),
+        );
+        h_flex()
+            .size_full()
+            .text_sm()
+            .text_color(fg)
+            .bg(bg)
+            .child(nav)
+            .child(main)
+            .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
+                if !s.busy
+                    && let Some(p) = paths.paths().first()
+                {
+                    s.page = 1;
+                    s.identify(p.display().to_string(), cx)
+                }
+            }))
+    }
+}
+pub fn run(target: Option<String>) {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(1120.), px(740.)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(900.), px(580.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("RustClean  ·  净卸".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                cx,
+                move |w, cx| cx.new(|cx| Desk::new(target, w, cx)),
+            )
+            .detach_and_log_err(cx);
+        })
+}

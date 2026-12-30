@@ -5644,7 +5644,6 @@ dependencies = [
  "nucleo-matcher",
  "pinyin",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -5685,9 +5684,7 @@ dependencies = [
 name = "rc-scanner"
 version = "0.1.0"
 dependencies = [
- "rayon",
  "rc-core",
- "toml 0.9.12+spec-1.1.0",
  "walkdir",
  "windows 0.62.2",
 ]

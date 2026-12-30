@@ -7,5 +7,3 @@ version.workspace = true
 windows.workspace = true
 rc-core.workspace = true
 walkdir.workspace = true
-rayon.workspace = true
-toml.workspace = true
