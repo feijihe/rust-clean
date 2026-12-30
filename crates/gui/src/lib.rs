@@ -157,6 +157,26 @@ impl Desk {
                 s.refilter(&s.input.read(cx).value());
                 s.active = None;
                 if let Some(q) = target {
+                    let verb = std::env::args_os().nth(2).unwrap_or_default();
+                    if verb == "info" || verb == "uninstall" {
+                        match win::resolve(&s.apps, &q) {
+                            Ok(a) if a.id.is_empty() && verb == "uninstall" => {
+                                s.active = Some(a);
+                                s.scan(cx)
+                            }
+                            Ok(a) => {
+                                if verb == "uninstall" {
+                                    match engine::preview(&a) {
+                                        Ok(_) => s.pending = Some(Pending::Official(true)),
+                                        Err(e) => s.status = e,
+                                    }
+                                }
+                                s.active = Some(a)
+                            }
+                            Err(e) => s.status = e,
+                        }
+                        return;
+                    }
                     s.page = 1;
                     s.identify(q, cx)
                 }
@@ -824,6 +844,35 @@ impl Desk {
             }
             panel = panel
                 .child(themes)
+                .child(
+                    div()
+                        .mt_3()
+                        .child(self.tr("资源管理器右键菜单（当前用户）", "Explorer context menu")),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("menu-on")
+                                .label(self.tr("启用菜单", "Enable"))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.status = win::context_menu(true).map_or_else(
+                                        |e| e,
+                                        |_| "已启用右键菜单，移动 EXE 前请先关闭菜单".into(),
+                                    );
+                                    cx.notify()
+                                })),
+                        )
+                        .child(
+                            Button::new("menu-off")
+                                .label(self.tr("关闭菜单", "Disable"))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.status = win::context_menu(false)
+                                        .map_or_else(|e| e, |_| "已关闭右键菜单".into());
+                                    cx.notify()
+                                })),
+                        ),
+                )
                 .child(
                     Button::new("lang")
                         .label("简体中文 / English")

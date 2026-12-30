@@ -1,5 +1,7 @@
 mod associations;
+mod menu;
 pub use associations::associations;
+pub use menu::context_menu;
 use rc_core::{App, Result};
 use std::path::{Path, PathBuf};
 use windows::{
@@ -169,7 +171,7 @@ pub fn resolve(all: &[App], query: &str) -> Result<App> {
         }
         let mut a = App {
             name,
-            location: Some(dir),
+            location: Some(if file { p } else { dir }),
             ..Default::default()
         };
         a.index();
