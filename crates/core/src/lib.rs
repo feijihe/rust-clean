@@ -22,7 +22,7 @@ impl App {
     pub fn index(&mut self) {
         let mut full = String::new();
         let mut initial = String::new();
-        for c in self.name.to_pinyin().flatten() {
+        for c in self.name.as_str().to_pinyin().flatten() {
             full.push_str(c.plain());
             initial.push_str(&c.plain()[..1]);
         }
@@ -100,6 +100,7 @@ pub enum Risk {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
+    pub stamp: Option<(u64, u64, u64)>,
     pub path: PathBuf,
     pub risk: Risk,
     pub reason: String,

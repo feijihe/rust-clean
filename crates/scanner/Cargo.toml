@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+windows.workspace = true
 rc-core.workspace = true
 walkdir.workspace = true
 rayon.workspace = true

@@ -5674,6 +5674,7 @@ name = "rc-quarantine"
 version = "0.1.0"
 dependencies = [
  "rc-core",
+ "rc-scanner",
  "rc-storage",
  "serde_json",
  "uuid",
@@ -5688,6 +5689,7 @@ dependencies = [
  "rc-core",
  "toml 0.9.12+spec-1.1.0",
  "walkdir",
+ "windows 0.62.2",
 ]
 
 [[package]]
