@@ -48,12 +48,39 @@ fn named(p: &Path) -> String {
         .to_string_lossy()
         .to_lowercase()
 }
+fn resolved(p: &Path) -> Option<String> {
+    let real = p.canonicalize().ok()?;
+    let value = key(&real);
+    Some(value.strip_prefix(r"\\?\").unwrap_or(&value).to_owned())
+}
+fn related(a: &str, b: &str) -> bool {
+    a == b
+        || a.strip_prefix(b).is_some_and(|s| s.starts_with('\\'))
+        || b.strip_prefix(a).is_some_and(|s| s.starts_with('\\'))
+}
 pub fn protected(p: &Path, others: &[App], app: &App) -> bool {
     if !p.is_absolute() || p.components().count() < 4 || linked(p) || p.to_str().is_none() {
         return true;
     }
-    let k = key(p);
+    let Some(k) = resolved(p) else { return true };
     if k.contains("\\rustclean")
+        || k.contains("\\.rustclean-")
+        || matches!(
+            named(p).as_str(),
+            "programs"
+                | "local"
+                | "locallow"
+                | "roaming"
+                | "appdata"
+                | "package cache"
+                | "packages"
+                | "temp"
+                | "bin"
+                | "program files"
+                | "program files (x86)"
+        )
+        || app.name.to_ascii_lowercase().contains("redistributable")
+        || !matches!(p.components().next(),Some(std::path::Component::Prefix(pre)) if matches!(pre.kind(),std::path::Prefix::Disk(_)))
         || k.as_bytes().get(1) != Some(&b':')
         || p.components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -75,7 +102,8 @@ pub fn protected(p: &Path, others: &[App], app: &App) -> bool {
         "OneDrive",
     ] {
         if let Some(root) = std::env::var_os(v) {
-            let r = key(Path::new(&root));
+            let root = Path::new(&root);
+            let r = resolved(root).unwrap_or_else(|| key(root));
             if k == r
                 || r.starts_with(&(k.clone() + "\\"))
                 || (matches!(
@@ -121,14 +149,15 @@ pub fn protected(p: &Path, others: &[App], app: &App) -> bool {
     }) {
         return true;
     }
-    if std::env::current_exe().is_ok_and(|e| key(&e).starts_with(&(k.clone() + "\\"))) {
+    if std::env::current_exe().is_ok_and(|e| related(&k, &key(&e))) {
         return true;
     }
     others.iter().any(|a| {
         a.id != app.id
             && a.location.as_ref().is_some_and(|d| {
-                let r = key(d);
-                k == r || r.starts_with(&(k.clone() + "\\")) || k.starts_with(&(r + "\\"))
+                related(&k, &key(d))
+                    || (d.to_string_lossy().contains('~')
+                        && resolved(d).is_some_and(|r| related(&k, &r)))
             })
     })
 }
@@ -284,6 +313,8 @@ pub fn scan(
 }
 #[test]
 fn guard() {
+    assert!(related(r"d:\demo", r"d:\demo\cache"));
+    assert!(!related(r"d:\demo", r"d:\demo2"));
     assert!(!safe_component(r"..\Windows"));
     assert!(protected(Path::new(r"C:\"), &[], &App::default()));
     assert!(protected(

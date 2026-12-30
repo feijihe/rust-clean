@@ -26,6 +26,16 @@ try {
             throw 'Incorrect scan for portable directory'
         }
         if ([IO.File]::ReadAllText($file) -ne $sample) { throw 'Dry run changed test contents' }
+        $peer = New-Item -ItemType Directory -Path (Join-Path $PWD "target\peer-$id")
+        $junction = Join-Path $dir.FullName 'linked'
+        try {
+            New-Item -ItemType Junction -Path $junction -Target $peer.FullName | Out-Null
+            $blocked = @(& $exe clean --path $dir.FullName --dry-run --json | ConvertFrom-Json)
+            if ($blocked[0].risk -ne 'Protected') { throw 'Failed to protect junction' }
+        } finally {
+            if ([IO.Directory]::Exists($junction)) { [IO.Directory]::Delete($junction, $false) }
+            [IO.Directory]::Delete($peer.FullName, $false)
+        }
         $system = @(& $exe clean --path $env:SystemRoot --dry-run --json | ConvertFrom-Json)
         if (!($system | Where-Object { $_.path -eq $env:SystemRoot -and $_.risk -eq 'Protected' })) {
             throw 'System root was not protected'
