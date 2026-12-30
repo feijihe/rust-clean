@@ -130,18 +130,25 @@ pub fn official(a: &App) -> Result<String> {
         "卸载前快照",
         &format!("{} | {} | {}", a.version, a.publisher, preview(a)?),
     )?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = Command::new(&exe);
     if !args.is_empty() {
-        cmd.raw_arg(args);
+        cmd.raw_arg(&args);
     }
-    let status = match cmd.status() {
-        Ok(s) => s,
+    let code = match cmd.status() {
+        Ok(s) => s.code().unwrap_or(-1),
+        Err(e) if e.raw_os_error() == Some(740) && a.id.starts_with("HKLM:") => {
+            if win::list().iter().all(|b| b != a) || command(a)? != (exe.clone(), args.clone()) {
+                return Err("卸载入口已变化，取消执行".into());
+            }
+            win::run_vendor_with_uac(&exe, &args).inspect_err(|e| {
+                let _ = record("提权取消或失败", e);
+            })?
+        }
         Err(e) => {
             record("启动失败", &e.to_string())?;
             return Err(e.to_string());
         }
     };
-    let code = status.code().unwrap_or(-1);
     let msg = match code {
         0 if win::list().iter().all(|v| v.id != a.id) => "官方卸载程序已退出，安装记录已移除",
         0 => "安装记录仍存在，请核对卸载结果",

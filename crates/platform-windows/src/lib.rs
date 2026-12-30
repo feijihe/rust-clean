@@ -2,6 +2,50 @@ mod associations;
 mod menu;
 pub use associations::associations;
 pub use menu::context_menu;
+
+/// Invoked only for a user-confirmed machine uninstaller returning ERROR_ELEVATION_REQUIRED.
+pub fn run_vendor_with_uac(exe: &Path, args: &str) -> Result<i32> {
+    use windows::{
+        Win32::{
+            Foundation::{CloseHandle, WAIT_OBJECT_0},
+            System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+            UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        },
+        core::{HSTRING, w},
+    };
+    let file = HSTRING::from(exe.as_os_str());
+    let params = HSTRING::from(args);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // Keep the strings alive until the shell returns, then release its process handle once.
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let launched = ShellExecuteExW(&mut info);
+        if init.is_ok() {
+            CoUninitialize()
+        }
+        launched.map_err(|e| e.to_string())?;
+        if info.hProcess.is_invalid() {
+            return Err("无法跟踪卸载程序".into());
+        }
+        let mut code = 0;
+        let ok = WaitForSingleObject(info.hProcess, INFINITE) == WAIT_OBJECT_0
+            && GetExitCodeProcess(info.hProcess, &mut code).is_ok();
+        let _ = CloseHandle(info.hProcess);
+        if ok {
+            Ok(code as i32)
+        } else {
+            Err("无法获取卸载结果".into())
+        }
+    }
+}
 use rc_core::{App, Result};
 use std::path::{Path, PathBuf};
 use windows::{
