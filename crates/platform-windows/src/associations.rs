@@ -142,10 +142,67 @@ pub fn associations(app: &App, cancel: &rc_core::Progress) -> Vec<Item> {
             }
         }
     }
+    if dir.len() >= 4
+        && let Some(system) = std::env::var_os("SystemRoot")
+    {
+        use std::os::windows::fs::MetadataExt;
+        let root = PathBuf::from(system).join(r"System32\Tasks");
+        for task in walkdir::WalkDir::new(&root)
+            .follow_root_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                e.path()
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.file_attributes() & 0x400 == 0)
+            })
+            .flatten()
+        {
+            if cancel.checkpoint() {
+                break;
+            }
+            if task.file_type().is_file()
+                && task.metadata().is_ok_and(|m| m.len() < 1024 * 1024)
+                && let Ok(data) = std::fs::read(task.path())
+                && matching_task(&data, &dir)
+            {
+                note(
+                    task.path().display().to_string(),
+                    "计划任务命令引用安装路径",
+                );
+            }
+        }
+    }
     if !app.id.is_empty() && list().iter().any(|v| v.id == app.id) {
         note(registry_path(app), "卸载登记仍存在")
     }
     rows.into_values().collect()
+}
+fn matching_task(bytes: &[u8], dir: &str) -> bool {
+    let text = if bytes.starts_with(&[255, 254]) || bytes.starts_with(&[60, 0]) {
+        String::from_utf16_lossy(
+            &bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|v| u16::from_le_bytes(*v))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    text.split("<Command>")
+        .skip(1)
+        .filter_map(|s| s.split_once("</Command>"))
+        .any(|(s, _)| references(&s.trim().replace("&amp;", "&").replace("&quot;", "\""), dir))
+}
+#[test]
+fn task_paths() {
+    let xml = r"<Exec><Command>D:\Demo\agent.exe</Command></Exec>";
+    assert!(matching_task(xml.as_bytes(), r"d:\demo"));
+    assert!(!matching_task(xml.as_bytes(), r"d:\dem"));
+    let mut bytes = vec![255, 254];
+    bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
+    assert!(matching_task(&bytes, r"d:\demo"))
 }
 #[test]
 fn exact_reference() {

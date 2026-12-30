@@ -5664,6 +5664,7 @@ name = "rc-platform-windows"
 version = "0.1.0"
 dependencies = [
  "rc-core",
+ "walkdir",
  "windows 0.62.2",
  "winreg",
 ]
