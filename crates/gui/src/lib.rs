@@ -345,10 +345,23 @@ impl Desk {
                 let Some(a) = self.active.clone() else { return };
                 self.task(
                     "等待官方卸载程序…",
-                    move || engine::official(&a),
-                    move |s, msg, cx| {
+                    move || {
+                        let msg = engine::official(&a)?;
+                        Ok((msg, a, win::list()))
+                    },
+                    move |s, (msg, a, apps), cx| {
+                        s.apps = apps;
+                        s.refilter(&s.input.read(cx).value());
+                        s.selected.clear();
+                        s.pending = None;
+                        s.active = Some(a);
                         s.status = msg;
-                        if deep { s.scan(cx) } else { s.load(None, cx) }
+                        if deep {
+                            s.scan(cx)
+                        } else {
+                            s.active = None;
+                            s.page = 0;
+                        }
                     },
                     cx,
                 )
@@ -804,8 +817,36 @@ impl Desk {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .flex_1()
+                                .truncate()
                                 .child(a.name.clone()),
                         )
+                        .when(
+                            !self.busy
+                                && !a.id.is_empty()
+                                && self.apps.iter().any(|b| a.id == b.id),
+                            |v| {
+                                v.child(
+                                    Button::new("official-here")
+                                        .primary()
+                                        .label(
+                                            self.tr("运行官方卸载程序", "Run vendor uninstaller"),
+                                        )
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            if let Some(a) = &s.active {
+                                                match engine::preview(a) {
+                                                    Ok(_) => {
+                                                        s.pending = Some(Pending::Official(true))
+                                                    }
+                                                    Err(e) => s.status = e,
+                                                }
+                                                cx.notify()
+                                            }
+                                        })),
+                                )
+                            },
+                        )
+                        .gap_2()
                         .child(
                             Button::new("isolate")
                                 .label(format!(
@@ -862,7 +903,24 @@ impl Desk {
                                                     .child(r.reason.clone()),
                                             ),
                                     )
-                                    .child(human(r.bytes))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .bg(cx.theme().muted)
+                                            .rounded_md()
+                                            .px_2()
+                                            .py_1()
+                                            .child(match r.risk {
+                                                Risk::Protected => s.tr("仅查看", "Read only"),
+                                                Risk::Review => s.tr("需核对", "Review"),
+                                                Risk::Cache => s.tr("缓存", "Cache"),
+                                            }),
+                                    )
+                                    .child(if r.stamp.is_some() {
+                                        human(r.bytes)
+                                    } else {
+                                        "—".into()
+                                    })
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         if !s.busy && allowed {
                                             if !s.checked.remove(&i) {
@@ -1160,7 +1218,8 @@ impl Render for Desk {
                         .join("\n\n")
                 ),
                 Pending::Official(_) => format!(
-                    "请先保存工作。官方卸载器可能删除个人数据，无法通过本工具撤销。\n{}",
+                    "{}\n请先保存工作。官方卸载器可能删除个人数据，无法通过本工具撤销。\n{}",
+                    self.active.as_ref().map(|a| a.name.as_str()).unwrap_or(""),
                     self.active
                         .as_ref()
                         .and_then(|a| engine::preview(a).ok())
