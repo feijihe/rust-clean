@@ -1069,6 +1069,43 @@ impl Desk {
             panel = panel
                 .child(themes)
                 .child(
+                    h_flex()
+                        .gap_2()
+                        .child(self.tr("其他用户同名目录（只读）", "Other profiles (read only)"))
+                        .children([false, true].into_iter().map(|enabled| {
+                            Button::new(if enabled {
+                                "profiles-on"
+                            } else {
+                                "profiles-off"
+                            })
+                            .label(if enabled {
+                                self.tr("启用", "Enable")
+                            } else {
+                                self.tr("关闭", "Disable")
+                            })
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    s.status = rc_storage::settings()
+                                        .and_then(|mut p| {
+                                            p.other_users = enabled;
+                                            rc_storage::save(&p)
+                                        })
+                                        .map_or_else(
+                                            |e| e,
+                                            |_| {
+                                                if enabled {
+                                                    "已启用其他用户同名目录检查".into()
+                                                } else {
+                                                    "已关闭其他用户检查".into()
+                                                }
+                                            },
+                                        );
+                                    cx.notify()
+                                },
+                            ))
+                        })),
+                )
+                .child(
                     div()
                         .mt_3()
                         .child(self.tr("资源管理器右键菜单（当前用户）", "Explorer context menu")),

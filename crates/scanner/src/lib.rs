@@ -62,6 +62,15 @@ pub fn protected(p: &Path, others: &[App], app: &App) -> bool {
         return true;
     }
     let Some(k) = resolved(p) else { return true };
+    if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from)
+        && let Some(parent) = profile.parent()
+        && let Some(users) = resolved(parent)
+        && let Some(current) = resolved(&profile)
+        && k.starts_with(&(users + "\\"))
+        && !k.starts_with(&(current + "\\"))
+    {
+        return true;
+    }
     if k.contains("\\rustclean")
         || k.contains("\\.rustclean-")
         || matches!(

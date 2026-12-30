@@ -8,8 +8,8 @@ use std::{
 };
 
 pub fn discover(a: &App, all: &[App], drives: &[PathBuf], cancel: &rc_core::Progress) -> Vec<Item> {
-    let extras: Vec<_> = rc_storage::settings()
-        .unwrap_or_default()
+    let settings = rc_storage::settings().unwrap_or_default();
+    let extras: Vec<_> = settings
         .rules
         .into_iter()
         .filter(|r| r.name.eq_ignore_ascii_case(&a.name))
@@ -24,6 +24,36 @@ pub fn discover(a: &App, all: &[App], drives: &[PathBuf], cancel: &rc_core::Prog
         }
     }
     rows.extend(win::associations(a, cancel));
+    if settings.other_users
+        && rc_scanner::safe_component(&a.name)
+        && let Some(current) = std::env::var_os("USERPROFILE").map(PathBuf::from)
+        && let Some(parent) = current.parent()
+        && let Ok(dirs) = parent.read_dir()
+    {
+        for dir in dirs.flatten() {
+            if cancel.checkpoint() {
+                break;
+            }
+            if !dir.file_type().is_ok_and(|f| f.is_dir())
+                || rc_scanner::linked(&dir.path())
+                || rc_scanner::key(&dir.path()) == rc_scanner::key(&current)
+            {
+                continue;
+            }
+            for sub in ["Local", "Roaming", "LocalLow"] {
+                let path = dir.path().join("AppData").join(sub).join(&a.name);
+                if path.exists() && !rc_scanner::linked(&path) {
+                    rows.push(Item {
+                        path,
+                        risk: Risk::Protected,
+                        reason: "其他用户同名目录，仅查看".into(),
+                        stamp: None,
+                        bytes: 0,
+                    });
+                }
+            }
+        }
+    }
     rows
 }
 pub fn identify(q: &str, all: &[App], history: bool) -> Result<App> {
