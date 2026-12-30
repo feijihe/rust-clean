@@ -33,12 +33,15 @@ const NAV: [(&str, &str, &str); 6] = [
 type Cx<'a> = Context<'a, Desk>;
 #[derive(Clone)]
 enum Pending {
+    Batch(Vec<Software>),
     Purge(String),
     Official(bool),
     Move,
     Restore(String),
 }
 struct Desk {
+    selected: BTreeSet<usize>,
+    batch: Vec<(Software, String, Vec<Item>)>,
     apps: Vec<Software>,
     visible: Vec<usize>,
     active: Option<Software>,
@@ -97,6 +100,8 @@ impl Desk {
         })
         .detach();
         let mut this = Self {
+            selected: BTreeSet::new(),
+            batch: Vec::new(),
             apps: vec![],
             visible: vec![],
             active: None,
@@ -154,6 +159,7 @@ impl Desk {
             || Ok(win::list()),
             move |s, apps, cx| {
                 s.apps = apps;
+                s.selected.clear();
                 s.refilter(&s.input.read(cx).value());
                 s.active = None;
                 if let Some(q) = target {
@@ -218,6 +224,7 @@ impl Desk {
             return;
         }
         self.page = n;
+        self.selected.clear();
         self.status.clear();
         self.pending = None;
         self.results.clear();
@@ -299,6 +306,38 @@ impl Desk {
             return;
         }
         match self.pending.take() {
+            Some(Pending::Batch(targets)) => self.task(
+                "依次等待各官方卸载器退出，完成后扫描残留…",
+                move || {
+                    let mut summary = vec![];
+                    for a in targets {
+                        let result = engine::official(&a);
+                        let items = if result.is_ok() {
+                            engine::discover(&a, &win::list(), &[], &AtomicBool::new(false))
+                        } else {
+                            vec![]
+                        };
+                        let stop = result.is_err();
+                        summary.push((a, result.unwrap_or_else(|e| e), items));
+                        if stop {
+                            break;
+                        }
+                    }
+                    Ok((win::list(), summary))
+                },
+                |s, (apps, summary), cx| {
+                    s.apps = apps;
+                    s.refilter(&s.input.read(cx).value());
+                    s.selected.clear();
+                    s.active = None;
+                    s.batch = summary;
+                    s.page = 2;
+                    s.results.clear();
+                    s.checked.clear();
+                    s.status = "遇到未完成的卸载会停止队列。选择报告中的软件查看残留。".into();
+                },
+                cx,
+            ),
             Some(Pending::Official(deep)) => {
                 let Some(a) = self.active.clone() else { return };
                 self.task(
@@ -357,6 +396,27 @@ impl Desk {
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .when(selected, |s| s.bg(hover))
+            .child(
+                div()
+                    .id(("select", i))
+                    .cursor_pointer()
+                    .child(ico(if self.selected.contains(&idx) {
+                        "square-check"
+                    } else {
+                        "square"
+                    }))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        if s.busy {
+                            return;
+                        }
+                        if !s.selected.remove(&idx) {
+                            s.selected.insert(idx);
+                        }
+                        s.active = None;
+                        cx.notify()
+                    })),
+            )
             .child(
                 h_flex()
                     .size(px(32.))
@@ -584,6 +644,33 @@ impl Desk {
                 h_flex()
                     .gap_2()
                     .child(div().flex_1().child(Input::new(&self.input)))
+                    .when(!self.selected.is_empty(), |v| {
+                        v.child(
+                            Button::new("batch")
+                                .primary()
+                                .label(format!(
+                                    "{} ({})",
+                                    self.tr("批量卸载", "Batch uninstall"),
+                                    self.selected.len()
+                                ))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    if s.busy {
+                                        return;
+                                    }
+                                    let targets: Vec<_> =
+                                        s.selected.iter().map(|i| s.apps[*i].clone()).collect();
+                                    for a in &targets {
+                                        if let Err(e) = engine::preview(a) {
+                                            s.status = format!("{} · {}", a.name, e);
+                                            cx.notify();
+                                            return;
+                                        }
+                                    }
+                                    s.pending = Some(Pending::Batch(targets));
+                                    cx.notify()
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("refresh")
                             .label(self.tr("刷新", "Refresh"))
@@ -618,6 +705,31 @@ impl Desk {
         let border = t.border;
         let muted = t.muted_foreground;
         let mut panel = v_flex().size_full().gap_3();
+        if self.page == 2 && !self.batch.is_empty() {
+            let mut summary = v_flex()
+                .id("summary")
+                .max_h(px(152.))
+                .overflow_y_scroll()
+                .gap_1();
+            for (i, (a, msg, items)) in self.batch.iter().enumerate() {
+                summary = summary.child(
+                    Button::new(("summary", i))
+                        .ghost()
+                        .label(format!("{}   ·   {}   ·   {} 项", a.name, msg, items.len()))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if s.busy {
+                                return;
+                            }
+                            let (a, _, items) = &s.batch[i];
+                            s.active = Some(a.clone());
+                            s.results = items.clone();
+                            s.checked.clear();
+                            cx.notify()
+                        })),
+                )
+            }
+            panel = panel.child(summary)
+        }
         if self.page == 1 || self.page == 2 {
             panel = panel
                 .child(
@@ -1001,6 +1113,14 @@ impl Render for Desk {
         );
         if let Some(p) = &self.pending {
             let text = match p {
+                Pending::Batch(apps) => format!(
+                    "即将依次卸载 {} 个应用。请保存工作，官方卸载器的改动可能无法恢复。遇到失败或取消会停止队列。\n\n{}",
+                    apps.len(),
+                    apps.iter()
+                        .map(|a| format!("{}\n{}", a.name, engine::preview(a).unwrap_or_default()))
+                        .collect::<Vec<_>>()
+                        .join("\n\n")
+                ),
                 Pending::Official(_) => format!(
                     "请先保存工作。官方卸载器可能删除个人数据，无法通过本工具撤销。\n{}",
                     self.active
