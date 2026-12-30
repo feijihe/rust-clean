@@ -4,7 +4,6 @@ use rc_storage::Store;
 use std::{
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
 };
 use uuid::Uuid;
 
@@ -33,7 +32,7 @@ pub fn isolate(db: &Store, app: &App, all: &[App], item: &Item) -> Result<String
         || protected(p, all, app)
         || item.stamp.is_none()
         || item.stamp != stamp(p)
-        || measure(p, &AtomicBool::new(false)) != (item.bytes, false)
+        || measure(p, &rc_core::Progress::default()) != (item.bytes, false)
     {
         return Err("目录受保护或内容已改变，请重新扫描".into());
     }
@@ -78,7 +77,7 @@ pub fn purge(db: &Store, id: &str) -> Result<()> {
         || target != Path::new(&row.destination)
         || identity.is_none()
         || linked(&target)
-        || measure(&target, &AtomicBool::new(false)) != (total, false)
+        || measure(&target, &rc_core::Progress::default()) != (total, false)
         || stamp(&target) != identity
     {
         return Err("隔离内容已变化，拒绝永久删除".into());

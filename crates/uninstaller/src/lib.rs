@@ -5,10 +5,9 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::AtomicBool,
 };
 
-pub fn discover(a: &App, all: &[App], drives: &[PathBuf], cancel: &AtomicBool) -> Vec<Item> {
+pub fn discover(a: &App, all: &[App], drives: &[PathBuf], cancel: &rc_core::Progress) -> Vec<Item> {
     let extras: Vec<_> = rc_storage::settings()
         .unwrap_or_default()
         .rules
@@ -173,7 +172,7 @@ pub fn quarantine(a: &App, items: &[Item]) -> Result<Vec<String>> {
             return Err("请勿同时选择上级和下级目录".into());
         }
     }
-    let fresh = discover(a, &all, &[], &AtomicBool::new(false));
+    let fresh = discover(a, &all, &[], &rc_core::Progress::default());
     for item in items {
         if !fresh.contains(item) || item.risk == Risk::Protected {
             return Err("项目已变化或受保护，请重新扫描".into());

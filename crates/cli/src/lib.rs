@@ -6,7 +6,6 @@ use rc_uninstaller as engine;
 use std::{
     io::{self, IsTerminal, Write},
     path::PathBuf,
-    sync::atomic::AtomicBool,
 };
 #[derive(Parser)]
 #[command(
@@ -144,7 +143,7 @@ fn show(rows: &[Item], json: bool) {
     }
 }
 fn choose(a: &App, all: &[App], select: &[usize], dry: bool, json: bool) -> Result<()> {
-    let rows = engine::discover(a, all, &[], &AtomicBool::new(false));
+    let rows = engine::discover(a, all, &[], &rc_core::Progress::default());
     show(&rows, json);
     if dry || select.is_empty() {
         return Ok(());
@@ -213,7 +212,7 @@ pub fn run() -> Result<()> {
                 })
                 .collect::<Result<Vec<_>>>()?;
             show(
-                &engine::discover(&a, &all, &roots, &AtomicBool::new(false)),
+                &engine::discover(&a, &all, &roots, &rc_core::Progress::default()),
                 json,
             )
         }
@@ -259,7 +258,7 @@ pub fn run() -> Result<()> {
             eprintln!("{}", engine::official(&a)?);
             if !standard {
                 show(
-                    &engine::discover(&a, &win::list(), &[], &AtomicBool::new(false)),
+                    &engine::discover(&a, &win::list(), &[], &rc_core::Progress::default()),
                     json,
                 )
             }

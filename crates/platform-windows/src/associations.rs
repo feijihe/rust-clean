@@ -1,7 +1,6 @@
 use super::*;
 use rc_core::{Item, Risk};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 fn component(s: &str) -> bool {
     !s.is_empty() && !s.contains(['\\', '/', ':', '\0']) && s.trim() == s
@@ -18,7 +17,7 @@ fn references(raw: &str, dir: &str) -> bool {
     })
 }
 /// References are evidence only. A service or a registry key can be shared.
-pub fn associations(app: &App, cancel: &AtomicBool) -> Vec<Item> {
+pub fn associations(app: &App, cancel: &rc_core::Progress) -> Vec<Item> {
     let name = &app.name;
     let dir = app
         .folder()
@@ -41,7 +40,7 @@ pub fn associations(app: &App, cancel: &AtomicBool) -> Vec<Item> {
     for (label, hive) in [("HKCU", HKEY_CURRENT_USER), ("HKLM", HKEY_LOCAL_MACHINE)] {
         let root = RegKey::predef(hive);
         for (view, flag) in [("64", KEY_WOW64_64KEY), ("32", KEY_WOW64_32KEY)] {
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.checkpoint() {
                 break;
             }
             if component(name) {
@@ -126,7 +125,7 @@ pub fn associations(app: &App, cancel: &AtomicBool) -> Vec<Item> {
                 continue;
             };
             for n in k.enum_keys().flatten() {
-                if cancel.load(Ordering::Relaxed) {
+                if cancel.checkpoint() {
                     break;
                 }
                 let path = if sub.is_empty() {

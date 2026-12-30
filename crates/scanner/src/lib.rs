@@ -3,7 +3,6 @@ use std::{
     collections::BTreeMap,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
 };
 use walkdir::WalkDir;
 pub fn stamp(p: &Path) -> Option<(u64, u64, u64)> {
@@ -161,7 +160,7 @@ pub fn protected(p: &Path, others: &[App], app: &App) -> bool {
             })
     })
 }
-pub fn measure(p: &Path, cancel: &AtomicBool) -> (u64, bool) {
+pub fn measure(p: &Path, cancel: &rc_core::Progress) -> (u64, bool) {
     let mut sum = 0;
     let mut blocked = false;
     for entry in WalkDir::new(p)
@@ -178,7 +177,7 @@ pub fn measure(p: &Path, cancel: &AtomicBool) -> (u64, bool) {
             !skip
         })
     {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.checkpoint() {
             return (sum, true);
         }
         let Ok(e) = entry else { return (sum, true) };
@@ -196,7 +195,7 @@ pub fn scan(
     others: &[App],
     extra: &[PathBuf],
     drives: &[PathBuf],
-    cancel: &AtomicBool,
+    cancel: &rc_core::Progress,
 ) -> Vec<Item> {
     let mut names = vec![app.name.clone()];
     if let Some(d) = &app.location
@@ -207,7 +206,7 @@ pub fn scan(
     names.retain(|s| safe_component(s) && s.chars().count() > 1);
     let mut out = BTreeMap::new();
     let mut add = |p: PathBuf, reason: &str, cache: bool| {
-        if cancel.load(Ordering::Relaxed) || !p.exists() || out.contains_key(&key(&p)) {
+        if cancel.checkpoint() || !p.exists() || out.contains_key(&key(&p)) {
             return;
         }
         let blocked = protected(&p, others, app);
@@ -290,7 +289,7 @@ pub fn scan(
             .follow_root_links(false)
             .into_iter()
             .filter_entry(|e| {
-                !cancel.load(Ordering::Relaxed)
+                !cancel.checkpoint()
                     && !matches!(
                         named(e.path()).as_str(),
                         "windows" | "$recycle.bin" | "system volume information" | "rustclean"
@@ -301,7 +300,7 @@ pub fn scan(
             })
             .flatten()
         {
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.checkpoint() {
                 break;
             }
             if names.iter().any(|n| n.to_lowercase() == named(e.path())) {

@@ -14,13 +14,7 @@ use rc_core::{App as Software, Item, Risk, human};
 use rc_platform_windows as win;
 use rc_storage::{Record, Store};
 use rc_uninstaller as engine;
-use std::{
-    collections::BTreeSet,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 const NAV: [(&str, &str, &str); 6] = [
     ("已安装软件", "Applications", "layout-grid"),
@@ -57,7 +51,7 @@ struct Desk {
     status: String,
     pending: Option<Pending>,
     busy: bool,
-    cancel: Option<Arc<AtomicBool>>,
+    cancel: Option<Arc<rc_core::Progress>>,
     english: bool,
 }
 impl Desk {
@@ -265,14 +259,36 @@ impl Desk {
         self.page = 2;
         self.results.clear();
         self.checked.clear();
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(rc_core::Progress::default());
         self.cancel = Some(cancel.clone());
+        let ticker = cancel.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(180))
+                    .await;
+                if this
+                    .update(cx, |s, cx| {
+                        let active = s.cancel.as_ref().is_some_and(|c| Arc::ptr_eq(c, &ticker));
+                        if active {
+                            cx.notify()
+                        }
+                        active
+                    })
+                    .ok()
+                    != Some(true)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let apps = self.apps.clone();
         self.task(
             "正在扫描关联目录…",
             move || {
                 let rows = engine::discover(&a, &apps, &roots, &cancel);
-                if cancel.load(Ordering::Relaxed) {
+                if cancel.checkpoint() {
                     Err("已取消扫描".into())
                 } else {
                     Ok(rows)
@@ -316,7 +332,7 @@ impl Desk {
                     for a in targets {
                         let result = engine::official(&a);
                         let items = if result.is_ok() {
-                            engine::discover(&a, &win::list(), &[], &AtomicBool::new(false))
+                            engine::discover(&a, &win::list(), &[], &rc_core::Progress::default())
                         } else {
                             vec![]
                         };
@@ -1309,15 +1325,30 @@ impl Render for Desk {
                     self.status.clone()
                 }))
                 .when(self.cancel.is_some(), |v| {
-                    v.child(
-                        Button::new("cancel")
-                            .label(self.tr("取消扫描", "Cancel"))
-                            .on_click(cx.listener(|s, _, _, _| {
-                                if let Some(c) = &s.cancel {
-                                    c.store(true, Ordering::Relaxed)
-                                }
-                            })),
-                    )
+                    v.child(format!("{} 次检查", self.cancel.as_ref().unwrap().count()))
+                        .child(
+                            Button::new("pause")
+                                .label(if self.cancel.as_ref().unwrap().paused() {
+                                    self.tr("继续", "Resume")
+                                } else {
+                                    self.tr("暂停", "Pause")
+                                })
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    if let Some(c) = &s.cancel {
+                                        c.toggle();
+                                        cx.notify()
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("cancel")
+                                .label(self.tr("取消扫描", "Cancel"))
+                                .on_click(cx.listener(|s, _, _, _| {
+                                    if let Some(c) = &s.cancel {
+                                        c.cancel()
+                                    }
+                                })),
+                        )
                 }),
         );
         h_flex()

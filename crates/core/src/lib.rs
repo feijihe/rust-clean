@@ -132,3 +132,41 @@ mod tests {
         assert_eq!(human(1048576), "1.0 MB");
     }
 }
+
+/// Shared by the scanner and the GUI. Count work visited, not a guessed percentage.
+#[derive(Default)]
+pub struct Progress {
+    cancelled: std::sync::atomic::AtomicBool,
+    paused: std::sync::atomic::AtomicBool,
+    count: std::sync::atomic::AtomicU64,
+}
+use std::sync::atomic::Ordering;
+impl Progress {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed)
+    }
+    pub fn toggle(&self) {
+        self.paused.fetch_xor(true, Ordering::Relaxed);
+    }
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+    pub fn count(&self) -> u64 {
+        self.count.load(Ordering::Relaxed)
+    }
+    pub fn checkpoint(&self) -> bool {
+        while self.paused() && !self.cancelled.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.cancelled.load(Ordering::Relaxed)
+    }
+}
+#[test]
+fn cancellation_while_paused() {
+    let p = Progress::default();
+    assert!(!p.checkpoint());
+    p.toggle();
+    p.cancel();
+    assert!(p.checkpoint());
+}
