@@ -76,11 +76,7 @@ pub fn command(a: &App) -> Result<(PathBuf, String)> {
         ));
     }
     let raw = win::expand(a.command.trim());
-    let (exe, args) = if let Some(s) = raw.strip_prefix('"') {
-        s.split_once('"').ok_or("卸载命令引号不匹配")?
-    } else {
-        raw.split_once(char::is_whitespace).unwrap_or((&raw, ""))
-    };
+    let (exe, args) = win::split_exe(&raw).ok_or("未找到可明确识别的卸载程序，请先扫描")?;
     let p = PathBuf::from(exe);
     if !p.is_absolute()
         || !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe"))

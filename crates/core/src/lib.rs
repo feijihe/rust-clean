@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct App {
+    pub inferred: bool,
     pub id: String,
     pub name: String,
     pub publisher: String,

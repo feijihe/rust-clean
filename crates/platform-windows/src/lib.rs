@@ -1,7 +1,9 @@
 mod associations;
 mod menu;
+mod paths;
 pub use associations::associations;
 pub use menu::context_menu;
+pub use paths::split_exe;
 
 /// Invoked only for a user-confirmed machine uninstaller returning ERROR_ELEVATION_REQUIRED.
 pub fn run_vendor_with_uac(exe: &Path, args: &str) -> Result<i32> {
@@ -97,6 +99,9 @@ pub fn list() -> Vec<App> {
                 }
                 let command = text("UninstallString");
                 let location = path(&text("InstallLocation"));
+                let icon = text("DisplayIcon");
+                let inferred = location.is_none();
+                let location = location.or_else(|| paths::infer_location(&icon, &command));
                 let mut a = App {
                     id: format!("{label}:{view}:{id}"),
                     name,
@@ -104,11 +109,12 @@ pub fn list() -> Vec<App> {
                     version: text("DisplayVersion"),
                     date: text("InstallDate"),
                     size_kb: num("EstimatedSize") as u64,
+                    inferred: inferred && location.is_some(),
                     location,
                     msi: num("WindowsInstaller") == 1 || command.to_lowercase().contains("msiexec"),
                     command,
                     view: view.into(),
-                    icon: text("DisplayIcon"),
+                    icon,
                     ..Default::default()
                 };
                 a.index();
@@ -202,9 +208,7 @@ pub fn resolve(all: &[App], query: &str) -> Result<App> {
             .iter()
             .filter(|a| {
                 a.location.as_ref().is_some_and(|d| same(d, &dir))
-                    || (file
-                        && path(a.icon.split(',').next().unwrap_or("").trim())
-                            .is_some_and(|x| same(&x, &p)))
+                    || (file && paths::icon_file(&a.icon).is_some_and(|x| same(&x, &p)))
             })
             .collect();
         if candidates.len() > 1 {
