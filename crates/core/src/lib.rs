@@ -1,1 +1,132 @@
-//! RustClean core.
+use pinyin::ToPinyin;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct App {
+    pub id: String,
+    pub name: String,
+    pub publisher: String,
+    pub version: String,
+    pub date: String,
+    pub size_kb: u64,
+    pub location: Option<PathBuf>,
+    pub command: String,
+    pub msi: bool,
+    pub view: String,
+    pub icon: String,
+    #[serde(skip)]
+    pub search_key: String,
+}
+impl App {
+    pub fn index(&mut self) {
+        let mut full = String::new();
+        let mut initial = String::new();
+        for c in self.name.to_pinyin().flatten() {
+            full.push_str(c.plain());
+            initial.push_str(&c.plain()[..1]);
+        }
+        self.search_key = format!(
+            "{} {} {} {} {} {}",
+            self.name,
+            self.publisher,
+            self.folder(),
+            self.id,
+            full,
+            initial
+        )
+        .to_lowercase();
+    }
+    pub fn folder(&self) -> String {
+        self.location
+            .as_deref()
+            .unwrap_or(Path::new(""))
+            .display()
+            .to_string()
+    }
+    pub fn matches(&self, q: &str) -> bool {
+        let q = q.trim().to_lowercase();
+        if self.search_key.contains(&q) {
+            return true;
+        }
+        if q.len() < 3 || !q.is_ascii() {
+            return false;
+        }
+        use nucleo_matcher::{Config, Matcher, Utf32Str};
+        let mut buf = vec![];
+        Matcher::new(Config::DEFAULT)
+            .fuzzy_match(
+                Utf32Str::new(&self.name.to_lowercase(), &mut buf),
+                Utf32Str::Ascii(q.as_bytes()),
+            )
+            .is_some()
+    }
+    pub fn size(&self) -> String {
+        if self.size_kb == 0 {
+            "—".into()
+        } else {
+            human(self.size_kb * 1024)
+        }
+    }
+    pub fn kind(&self) -> &str {
+        if self.view.is_empty() {
+            "Portable"
+        } else if self.msi {
+            "MSI"
+        } else {
+            "EXE"
+        }
+    }
+    pub fn missing(&self) -> bool {
+        self.location
+            .as_ref()
+            .is_some_and(|p| matches!(p.try_exists(), Ok(false)))
+    }
+}
+pub fn human(n: u64) -> String {
+    if n >= 1 << 30 {
+        format!("{:.2} GB", n as f64 / 1073741824.)
+    } else if n >= 1 << 20 {
+        format!("{:.1} MB", n as f64 / 1048576.)
+    } else {
+        format!("{} KB", n.div_ceil(1024))
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Risk {
+    Cache,
+    Review,
+    Protected,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    pub path: PathBuf,
+    pub risk: Risk,
+    pub reason: String,
+    pub bytes: u64,
+}
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+pub type Result<T> = std::result::Result<T, String>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn find() {
+        let mut a = App {
+            name: "微信".into(),
+            ..App::default()
+        };
+        a.index();
+        assert!(a.matches("wx") && a.matches("weixin") && !a.matches("Word"));
+    }
+    #[test]
+    fn units() {
+        assert_eq!(human(1048576), "1.0 MB");
+    }
+}
