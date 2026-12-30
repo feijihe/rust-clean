@@ -1,3 +1,5 @@
+mod associations;
+pub use associations::associations;
 use rc_core::{App, Result};
 use std::path::{Path, PathBuf};
 use windows::{

@@ -24,6 +24,7 @@ pub fn discover(a: &App, all: &[App], drives: &[PathBuf], cancel: &AtomicBool) -
             row.risk = Risk::Protected;
         }
     }
+    rows.extend(win::associations(a, cancel));
     rows
 }
 pub fn identify(q: &str, all: &[App], history: bool) -> Result<App> {
