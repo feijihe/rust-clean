@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+rc-scanner.workspace = true
 rc-core.workspace = true
 rc-storage.workspace = true
 uuid.workspace = true
