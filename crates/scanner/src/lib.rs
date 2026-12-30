@@ -140,12 +140,13 @@ pub fn measure(p: &Path, cancel: &AtomicBool) -> (u64, bool) {
         .follow_root_links(false)
         .into_iter()
         .filter_entry(|e| {
-            !e.path().symlink_metadata().is_ok_and(|m| {
-                m.file_attributes() & 0x400 != 0 && {
-                    blocked = true;
-                    true
-                }
-            })
+            let skip = !e
+                .path()
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_attributes() & 0x400 == 0)
+                || named(e.path()).starts_with(".rustclean-");
+            blocked |= skip;
+            !skip
         })
     {
         if cancel.load(Ordering::Relaxed) {

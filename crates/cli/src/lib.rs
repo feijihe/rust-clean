@@ -91,6 +91,7 @@ enum Cmd {
 #[derive(Subcommand)]
 enum Recovery {
     List,
+    Purge { id: String },
     Restore { id: String },
 }
 fn confirm(s: &str) -> Result<()> {
@@ -270,6 +271,18 @@ pub fn run() -> Result<()> {
                     "{}",
                     report(&db.read(true)?, if json { "json" } else { "txt" })?
                 ),
+                Recovery::Purge { id } => {
+                    let row = db
+                        .read(true)?
+                        .into_iter()
+                        .find(|r| r.id == id)
+                        .ok_or("没有此项")?;
+                    confirm(&format!(
+                        "永久删除隔离备份，无法撤销！\n原位置 {}\n备份位置 {}",
+                        row.source, row.destination
+                    ))?;
+                    rc_quarantine::purge(&db, &id)?
+                }
                 Recovery::Restore { id } => {
                     confirm(&format!("恢复隔离记录 {id}？"))?;
                     rc_quarantine::restore(&db, &id)?

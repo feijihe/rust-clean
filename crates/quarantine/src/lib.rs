@@ -59,6 +59,40 @@ pub fn isolate(db: &Store, app: &App, all: &[App], item: &Item) -> Result<String
     db.log(&id, "隔离", src, target, &info)?;
     Ok(id)
 }
+/// Only remove a recorded quarantine payload. No caller-supplied path is accepted.
+pub fn purge(db: &Store, id: &str) -> Result<()> {
+    let row = db
+        .read(true)?
+        .into_iter()
+        .find(|r| r.id == id && r.stage == "隔离")
+        .ok_or("记录不可清空")?;
+    let src = Path::new(&row.source);
+    let target = dest(src, id)?;
+    let (_, identity, total): (String, Option<(u64, u64, u64)>, u64) =
+        serde_json::from_str(&row.detail).map_err(|e| e.to_string())?;
+    if !src.is_absolute()
+        || src.components().count() < 4
+        || src
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || target != Path::new(&row.destination)
+        || identity.is_none()
+        || linked(&target)
+        || measure(&target, &AtomicBool::new(false)) != (total, false)
+        || stamp(&target) != identity
+    {
+        return Err("隔离内容已变化，拒绝永久删除".into());
+    }
+    let result = if target.is_dir() {
+        std::fs::remove_dir_all(&target)
+    } else {
+        std::fs::remove_file(&target)
+    };
+    result.map_err(|e| e.to_string())?;
+    db.log(id, "已清空", &row.source, &row.destination, &row.detail)?;
+    let _ = std::fs::remove_dir(target.parent().unwrap());
+    Ok(())
+}
 pub fn restore(db: &Store, id: &str) -> Result<()> {
     let row = db
         .read(true)?
@@ -113,7 +147,14 @@ fn round_trip() {
     assert_eq!(std::fs::read(p.join("example.txt")).unwrap(), b"abc");
     item.stamp = None;
     assert!(isolate(&db, &app, &[], &item).is_err());
-    std::fs::remove_file(p.join("example.txt")).unwrap();
-    std::fs::remove_dir(p).unwrap();
+    item.stamp = stamp(&p);
+    let id = isolate(&db, &app, &[], &item).unwrap();
+    let path = dest(&p, &id).unwrap().join("example.txt");
+    std::fs::write(&path, "changed").unwrap();
+    assert!(purge(&db, &id).is_err());
+    std::fs::write(&path, "abc").unwrap();
+    purge(&db, &id).unwrap();
+    assert!(!path.exists());
+    assert!(purge(&db, &id).is_err());
     std::fs::remove_dir(dir).unwrap();
 }

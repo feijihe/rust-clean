@@ -33,6 +33,7 @@ const NAV: [(&str, &str, &str); 6] = [
 type Cx<'a> = Context<'a, Desk>;
 #[derive(Clone)]
 enum Pending {
+    Purge(String),
     Official(bool),
     Move,
     Restore(String),
@@ -304,6 +305,12 @@ impl Desk {
                     cx,
                 )
             }
+            Some(Pending::Purge(id)) => self.task(
+                "正在清空隔离备份…",
+                move || rc_quarantine::purge(&Store::open()?, &id),
+                |s, _, cx| s.navigate(3, cx),
+                cx,
+            ),
             Some(Pending::Restore(id)) => self.task(
                 "正在恢复…",
                 move || rc_quarantine::restore(&Store::open()?, &id),
@@ -739,6 +746,7 @@ impl Desk {
                                 .map(|i| {
                                     let r = &s.records[i];
                                     let id = r.id.clone();
+                                    let purge_id = id.clone();
                                     h_flex()
                                         .h(px(72.))
                                         .border_b_1()
@@ -758,6 +766,18 @@ impl Desk {
                                                         .child(r.detail.clone()),
                                                 ),
                                         )
+                                        .when(s.page == 3 && r.stage == "隔离", |v| {
+                                            v.child(
+                                                Button::new(("purge", i))
+                                                    .ghost()
+                                                    .label(s.tr("永久删除", "Delete permanently"))
+                                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                                        s.pending =
+                                                            Some(Pending::Purge(purge_id.clone()));
+                                                        cx.notify()
+                                                    })),
+                                            )
+                                        })
                                         .when(s.page == 3, |v| {
                                             v.child(
                                                 Button::new(("restore", i))
@@ -946,6 +966,14 @@ impl Render for Desk {
                         .map(|&i| self.results[i].path.display().to_string())
                         .collect::<Vec<_>>()
                         .join("\n")
+                ),
+                Pending::Purge(id) => format!(
+                    "永久删除以下隔离备份，无法撤销！\n{}",
+                    self.records
+                        .iter()
+                        .find(|r| &r.id == id)
+                        .map(|r| format!("原位置 {}\n隔离位置 {}", r.source, r.destination))
+                        .unwrap_or_default()
                 ),
                 Pending::Restore(id) => format!(
                     "恢复至原位置，已有文件不会被覆盖。\n{}",
