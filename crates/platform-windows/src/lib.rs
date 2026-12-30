@@ -1,0 +1,1 @@
+//! RustClean platform-windows.

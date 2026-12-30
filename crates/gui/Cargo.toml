@@ -1,0 +1,13 @@
+[package]
+name = "rc-gui"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+rc-core.workspace = true
+rc-platform-windows.workspace = true
+rc-scanner.workspace = true
+rc-quarantine.workspace = true
+rc-storage.workspace = true
+rc-uninstaller.workspace = true
+gpui-kit.workspace = true

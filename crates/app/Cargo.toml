@@ -1,0 +1,9 @@
+[package]
+name = "rustclean"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+rc-gui.workspace = true
+rc-cli.workspace = true
+windows.workspace = true

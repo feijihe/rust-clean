@@ -1,0 +1,10 @@
+[package]
+name = "rc-scanner"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+rc-core.workspace = true
+walkdir.workspace = true
+rayon.workspace = true
+toml.workspace = true

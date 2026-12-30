@@ -1,0 +1,9 @@
+[package]
+name = "rc-platform-windows"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+rc-core.workspace = true
+windows.workspace = true
+winreg.workspace = true
