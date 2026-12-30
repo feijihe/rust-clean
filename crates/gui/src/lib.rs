@@ -255,6 +255,9 @@ impl Desk {
         cx.notify()
     }
     fn scan(&mut self, cx: &mut Cx) {
+        self.scan_roots(vec![], cx)
+    }
+    fn scan_roots(&mut self, roots: Vec<std::path::PathBuf>, cx: &mut Cx) {
         if self.busy {
             return;
         }
@@ -268,7 +271,7 @@ impl Desk {
         self.task(
             "正在扫描关联目录…",
             move || {
-                let rows = engine::discover(&a, &apps, &[], &cancel);
+                let rows = engine::discover(&a, &apps, &roots, &cancel);
                 if cancel.load(Ordering::Relaxed) {
                     Err("已取消扫描".into())
                 } else {
@@ -579,7 +582,14 @@ impl Desk {
                     a.size()
                 ));
             for (label, val) in [
-                ("安装位置", a.folder()),
+                (
+                    if a.inferred {
+                        "推测位置，请核对"
+                    } else {
+                        "安装位置"
+                    },
+                    a.folder(),
+                ),
                 ("卸载命令", a.command.clone()),
                 ("注册表", win::registry_path(a)),
             ] {
@@ -757,7 +767,35 @@ impl Desk {
                             Button::new("choose-file")
                                 .label(self.tr("选择程序或快捷方式", "Select EXE or shortcut"))
                                 .on_click(cx.listener(|s, _, _, cx| s.pick(true, cx))),
-                        ),
+                        )
+                        .when(self.active.is_some(), |v| {
+                            v.child(
+                                Button::new("deep-scan")
+                                    .label(
+                                        self.tr("指定磁盘或目录深度扫描", "Scan drives or folders"),
+                                    )
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        if s.busy {
+                                            return;
+                                        }
+                                        let dialog = cx.prompt_for_paths(PathPromptOptions {
+                                            files: false,
+                                            directories: true,
+                                            multiple: true,
+                                            prompt: Some("选择扫描范围".into()),
+                                        });
+                                        cx.spawn(async move |this, cx| {
+                                            if let Ok(Ok(Some(roots))) = dialog.await
+                                                && !roots.is_empty()
+                                            {
+                                                let _ = this
+                                                    .update(cx, |s, cx| s.scan_roots(roots, cx));
+                                            }
+                                        })
+                                        .detach();
+                                    })),
+                            )
+                        }),
                 );
             if let Some(a) = &self.active {
                 panel = panel.child(
