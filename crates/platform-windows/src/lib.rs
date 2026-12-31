@@ -3,6 +3,7 @@ pub mod icons;
 mod menu;
 mod paths;
 pub mod process;
+pub mod registration;
 pub mod settings_key;
 pub use associations::associations;
 pub use menu::context_menu;
@@ -120,6 +121,7 @@ pub fn list() -> Vec<App> {
                     icon,
                     ..Default::default()
                 };
+                a.missing_uninstaller = registration::missing(&a);
                 a.index();
                 if label == "HKCU"
                     && view == "32"

@@ -13,6 +13,8 @@ pub struct App {
     pub size_kb: u64,
     pub location: Option<PathBuf>,
     pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_uninstaller: Option<PathBuf>,
     pub msi: bool,
     pub view: String,
     pub icon: String,

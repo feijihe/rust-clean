@@ -42,6 +42,9 @@ enum Cmd {
         broken: bool,
         #[arg(long)]
         no_uninstaller: bool,
+        /// 本地固定磁盘上的卸载 EXE 确认不存在
+        #[arg(long)]
+        missing_uninstaller: bool,
     },
     /// 模糊搜索名称、路径、发布者、拼音
     Search { query: String },
@@ -191,10 +194,15 @@ pub fn run() -> Result<()> {
         Cmd::List {
             broken,
             no_uninstaller,
+            missing_uninstaller,
         } => apps(
             &win::list()
                 .into_iter()
-                .filter(|a| (!broken || a.missing()) && (!no_uninstaller || a.command.is_empty()))
+                .filter(|a| {
+                    (!broken || a.missing() || a.missing_uninstaller.is_some())
+                        && (!no_uninstaller || a.command.is_empty())
+                        && (!missing_uninstaller || a.missing_uninstaller.is_some())
+                })
                 .collect::<Vec<_>>(),
             json,
         ),
