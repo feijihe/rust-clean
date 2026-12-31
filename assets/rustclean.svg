@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <title>RustClean</title>
+  <defs>
+    <linearGradient id="tile" x1="0.12" y1="0" x2="0.86" y2="1">
+      <stop stop-color="#448CFF"/>
+      <stop offset="0.53" stop-color="#5057F4"/>
+      <stop offset="1" stop-color="#6334D5"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#tile)"/>
+  <path fill="#fff" fill-rule="evenodd" d="
+    M36 28 H70 Q75 48 95 54
+    C94 65 86 73 75 76 L93 101 H69 L51 73
+    L46 101 H24 Z
+    M53 45 L50 62 H63 C78 62 80 45 67 45 Z"/>
+  <path fill="#83FFF2" d="
+    M95 12 C98 25 101 28 114 31
+    C101 34 98 37 95 50
+    C92 37 89 34 76 31
+    C89 28 92 25 95 12 Z"/>
+</svg>

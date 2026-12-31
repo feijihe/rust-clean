@@ -17,7 +17,17 @@ use rc_platform_windows as win;
 use rc_storage::{Record, Store};
 use rc_uninstaller as engine;
 use results::{Row, Tree};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, LazyLock},
+};
+
+static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Svg,
+        include_bytes!("../../../assets/rustclean.svg").to_vec(),
+    ))
+});
 
 const NAV: [(&str, &str, &str); 6] = [
     ("已安装软件", "Applications", "layout-grid"),
@@ -1495,18 +1505,10 @@ impl Render for Desk {
             .border_color(line)
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(px(10.))
                     .px_2()
                     .mb_6()
-                    .child(
-                        h_flex()
-                            .size(px(30.))
-                            .rounded_lg()
-                            .justify_center()
-                            .bg(fg)
-                            .text_color(bg)
-                            .child(ico("package-minus")),
-                    )
+                    .child(img(LOGO.clone()).size(px(32.)).flex_shrink_0())
                     .child(
                         div()
                             .text_lg()
