@@ -1,5 +1,7 @@
 //! Detection is a hint, never permission to remove a registration.
+mod backup;
 use super::{App, expand, split_exe};
+pub use backup::{isolate, paths, preview, recover};
 use std::{
     io::ErrorKind,
     os::windows::fs::MetadataExt,

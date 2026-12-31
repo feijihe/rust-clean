@@ -63,6 +63,9 @@ fn parent(target: &RegistryTarget, write: bool) -> Result<RegKey> {
 }
 fn describe(parent: &RegKey, name: &str) -> Result<(String, u64)> {
     let key = open(parent, name, KEY_READ).map_err(|e| e.to_string())?;
+    fingerprint(&key)
+}
+pub(super) fn fingerprint(key: &RegKey) -> Result<(String, u64)> {
     let meta = key.query_info().map_err(|e| e.to_string())?;
     if meta.sub_keys != 0
         || meta.values > 2048

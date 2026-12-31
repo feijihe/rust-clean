@@ -1,10 +1,12 @@
 mod integrity;
+mod registration;
 use integrity::fingerprint;
 use rc_core::{App, Item, Result, Risk};
 use rc_platform_windows::settings_key;
 use rc_scanner::{linked, measure, protected, stamp};
 use rc_storage::Store;
 use rc_storage::{Record, Settings};
+pub use registration::remove_registration;
 use std::{
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -148,8 +150,11 @@ pub fn purge(db: &Store, id: &str) -> Result<()> {
     let row = db
         .read(true)?
         .into_iter()
-        .find(|r| r.id == id && matches!(r.stage.as_str(), "隔离" | "注册表隔离"))
+        .find(|r| r.id == id && matches!(r.stage.as_str(), "隔离" | "注册表隔离" | "安装记录隔离"))
         .ok_or("记录不可清空")?;
+    if row.stage == "安装记录隔离" {
+        return registration::recover(db, &row, false);
+    }
     if row.stage == "注册表隔离" {
         let key = registry_record(&row)?;
         settings_key::purge(&key, id)?;
@@ -210,6 +215,9 @@ pub fn restore(db: &Store, id: &str) -> Result<()> {
         .into_iter()
         .find(|r| r.id == id)
         .ok_or("未找到隔离记录")?;
+    if row.stage.starts_with("安装记录") {
+        return registration::recover(db, &row, true);
+    }
     if row.stage.starts_with("注册表") {
         let key = registry_record(&row)?;
         settings_key::rename(&key, id, true)?;

@@ -141,7 +141,10 @@ pub fn list() -> Vec<App> {
     all
 }
 pub fn registry_path(a: &App) -> String {
-    let mut parts = a.id.splitn(3, ':');
+    registration_path(&a.id)
+}
+fn registration_path(id: &str) -> String {
+    let mut parts = id.splitn(3, ':');
     let root = parts.next().unwrap_or("");
     let wow = if parts.next() == Some("32") && root == "HKLM" {
         r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"

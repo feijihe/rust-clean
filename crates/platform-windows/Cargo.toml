@@ -7,5 +7,5 @@ version.workspace = true
 sha2="0.11"
 rc-core.workspace = true
 windows = { workspace = true, features = ["Win32_Graphics_Gdi"] }
-winreg.workspace = true
+winreg = { workspace = true, features = ["transactions"] }
 walkdir.workspace = true
