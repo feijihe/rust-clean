@@ -35,6 +35,7 @@ enum Pending {
     Batch(Vec<Software>),
     Purge(String),
     Official(bool),
+    Registration(rc_core::Registration),
     Move,
     Restore(String),
 }
@@ -230,7 +231,8 @@ impl Desk {
                     && match self.filter {
                         1 => a.size_kb >= 1024 * 1024,
                         2 => a.command.is_empty(),
-                        3 => a.missing(),
+                        3 => a.missing() || a.missing_uninstaller.is_some(),
+                        4 => a.missing_uninstaller.is_some(),
                         _ => true,
                     }
             })
@@ -322,6 +324,7 @@ impl Desk {
         })
         .detach();
         let apps = self.apps.clone();
+        let removed = a.missing_uninstaller.is_some() && !apps.iter().any(|b| b.id == a.id);
         self.task(
             "正在扫描关联目录…",
             move || {
@@ -332,11 +335,16 @@ impl Desk {
                     Ok(rows)
                 }
             },
-            |s, rows, _| {
+            move |s, rows, _| {
                 s.results = rows;
                 s.tree.reset(&s.results);
                 s.status = format!(
-                    "找到 {} 项 · 请逐项核对，隔离不会释放磁盘空间",
+                    "{}找到 {} 项 · 请逐项核对，隔离不会释放磁盘空间",
+                    if removed {
+                        "安装记录已移入隔离区 · "
+                    } else {
+                        ""
+                    },
                     s.results.len()
                 );
             },
@@ -387,11 +395,46 @@ impl Desk {
             cx,
         )
     }
+    fn registration_button(&self, cx: &Cx) -> Button {
+        Button::new("remove-registration")
+            .label(self.tr("移除失效记录", "Remove broken entry"))
+            .on_click(cx.listener(|s, _, _, cx| {
+                let Some(a) = s.active.clone() else { return };
+                s.task(
+                    "核对卸载记录…",
+                    move || {
+                        if !win::list().contains(&a) {
+                            return Err("安装信息已变化，请刷新".into());
+                        }
+                        win::registration::preview(&a)
+                    },
+                    |s, snapshot, _| s.pending = Some(Pending::Registration(snapshot)),
+                    cx,
+                );
+            }))
+    }
     fn execute(&mut self, cx: &mut Cx) {
         if self.busy {
             return;
         }
         match self.pending.take() {
+            Some(Pending::Registration(snapshot)) => {
+                let Some(a) = self.active.clone() else { return };
+                self.task(
+                    "备份并移除失效安装记录…",
+                    move || {
+                        rc_quarantine::remove_registration(&Store::open()?, &a, &snapshot)?;
+                        Ok((a, win::list()))
+                    },
+                    |s, (a, apps), cx| {
+                        s.replace_apps(apps, cx);
+                        s.active = Some(a);
+                        s.batch.clear();
+                        s.scan(cx);
+                    },
+                    cx,
+                )
+            }
             Some(Pending::AutoCleanup) => self.set_retention(self.retention, true, cx),
             Some(Pending::Expired(rows)) => {
                 let days = self.retention;
@@ -488,8 +531,14 @@ impl Desk {
             ),
             Some(Pending::Restore(id)) => self.task(
                 "正在恢复…",
-                move || rc_quarantine::restore(&Store::open()?, &id),
-                |s, _, cx| s.navigate(3, cx),
+                move || {
+                    rc_quarantine::restore(&Store::open()?, &id)?;
+                    Ok(win::list())
+                },
+                |s, apps, cx| {
+                    s.replace_apps(apps, cx);
+                    s.navigate(3, cx)
+                },
                 cx,
             ),
             None => {}
@@ -551,7 +600,15 @@ impl Desk {
                             .text_xs()
                             .truncate()
                             .text_color(t.muted_foreground)
-                            .child(a.publisher.clone()),
+                            .child(if a.missing_uninstaller.is_some() {
+                                format!(
+                                    "{}  {}",
+                                    self.tr("卸载器缺失", "Missing uninstaller"),
+                                    a.publisher
+                                )
+                            } else {
+                                a.publisher.clone()
+                            }),
                     ),
             )
             .on_click(cx.listener(move |s, _, _, cx| {
@@ -579,6 +636,7 @@ impl Desk {
             ("大于 1 GB", "Large"),
             ("无卸载命令", "No command"),
             ("路径失效", "Missing"),
+            ("卸载器缺失", "Missing uninstaller"),
         ]
         .into_iter()
         .enumerate()
@@ -693,6 +751,18 @@ impl Desk {
                     a.version,
                     a.size()
                 ));
+            if a.missing_uninstaller.is_some() {
+                details = details.child(
+                    v_flex().gap_2().p_3().rounded_md().border_1().border_color(line)
+                        .child(div().font_weight(FontWeight::SEMIBOLD)
+                            .child(self.tr("找不到卸载程序", "Uninstaller missing")))
+                        .child(div().text_xs().text_color(muted).child(self.tr(
+                            "若软件已卸载，可备份并移除列表记录。若仍在使用，请先修复安装。",
+                            "Remove the entry only if the app is gone. Otherwise repair the installation.",
+                        )))
+                        .child(self.registration_button(cx))
+                );
+            }
             for (label, val) in [
                 (
                     if a.inferred {
@@ -741,7 +811,10 @@ impl Desk {
             for (deep, label) in [
                 (true, self.tr("深度卸载", "Deep uninstall")),
                 (false, self.tr("标准卸载", "Standard uninstall")),
-            ] {
+            ]
+            .into_iter()
+            .filter(|_| a.missing_uninstaller.is_none())
+            {
                 details = details.child(
                     Button::new(label)
                         .when(deep, |b| b.primary())
@@ -947,6 +1020,9 @@ impl Desk {
                                 && !a.id.is_empty()
                                 && self.apps.iter().any(|b| a.id == b.id),
                             |v| {
+                                if a.missing_uninstaller.is_some() {
+                                    return v.child(self.registration_button(cx));
+                                }
                                 v.child(
                                     Button::new("official-here")
                                         .primary()
@@ -1216,7 +1292,7 @@ impl Desk {
                                             s.page == 3
                                                 && matches!(
                                                     r.stage.as_str(),
-                                                    "隔离" | "注册表隔离"
+                                                    "隔离" | "注册表隔离" | "安装记录隔离"
                                                 ),
                                             |v| {
                                                 v.child(
@@ -1482,6 +1558,22 @@ impl Render for Desk {
         );
         if let Some(p) = &self.pending {
             let text = match p {
+                Pending::Registration(snapshot) => {
+                    let a = self.active.as_ref().filter(|a| a.id == snapshot.id);
+                    format!(
+                        "确认软件已经卸载，再移除这条安装记录。卸载程序缺失也可能是安装损坏。\n\n软件　{}\n卸载程序　{}\n注册表　{}\n\n仅备份并移除这条登记，Windows 已安装列表将不再显示它。不会运行卸载程序，也不会删除文件或配置。\n\n随后将扫描关联残留，请逐项核对。可在隔离区恢复登记，恢复不会重新安装软件。{}",
+                        snapshot.name,
+                        a.and_then(|a| a.missing_uninstaller.as_deref())
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default(),
+                        a.map(win::registry_path).unwrap_or_default(),
+                        if snapshot.id.starts_with("HKLM:") {
+                            "\n\n这是全机记录，影响所有用户，可能需要管理员权限。"
+                        } else {
+                            ""
+                        }
+                    )
+                }
                 Pending::AutoCleanup => format!(
                     "启用后，每次启动图形界面都会永久删除保留满 {} 天的新备份。仅限本次启用后新增且通过内容校验的项目。旧备份不受影响。删除无法撤销。",
                     self.retention
@@ -1527,7 +1619,7 @@ impl Render for Desk {
                         .unwrap_or_default()
                 ),
                 Pending::Restore(id) => format!(
-                    "恢复至原位置，已有文件不会被覆盖。\n{}",
+                    "恢复至原位置，已有文件或注册表键不会被覆盖。\n{}",
                     self.records
                         .iter()
                         .find(|r| &r.id == id)
@@ -1616,7 +1708,11 @@ impl Render for Desk {
                         .child(
                             Button::new("apply")
                                 .danger()
-                                .label(self.tr("确认执行", "Confirm"))
+                                .label(if matches!(p, Pending::Registration(_)) {
+                                    self.tr("备份并移除记录", "Back up and remove")
+                                } else {
+                                    self.tr("确认执行", "Confirm")
+                                })
                                 .on_click(cx.listener(|s, _, _, cx| s.execute(cx))),
                         ),
                 )
