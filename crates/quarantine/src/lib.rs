@@ -3,11 +3,67 @@ use integrity::fingerprint;
 use rc_core::{App, Item, Result, Risk};
 use rc_scanner::{linked, measure, protected, stamp};
 use rc_storage::Store;
+use rc_storage::{Record, Settings};
 use std::{
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+
+pub fn due(rows: &[Record], days: u32, at: u64) -> Vec<Record> {
+    rows.iter()
+        .filter(|r| r.expired(days, at))
+        .cloned()
+        .collect()
+}
+
+/// Revalidate every record against the preview. One conflict must not hide earlier successes.
+pub fn purge_batch(db: &Store, preview: &[Record], days: u32, at: u64) -> Result<String> {
+    let mut bytes = 0u64;
+    let mut done = 0;
+    let mut failures = vec![];
+    for row in preview {
+        let latest = db.read(true)?.into_iter().find(|r| r.id == row.id);
+        if !latest.is_some_and(|r| {
+            r.expired(days, at)
+                && r.at == row.at
+                && r.detail == row.detail
+                && r.source == row.source
+                && r.destination == row.destination
+        }) {
+            failures.push(format!("{} 记录已变化", row.source));
+            continue;
+        }
+        match purge(db, &row.id) {
+            Ok(()) => {
+                done += 1;
+                bytes = bytes.saturating_add(row.receipt()?.bytes)
+            }
+            Err(e) => failures.push(format!("{} {e}", row.source)),
+        }
+    }
+    let mut msg = format!(
+        "已清理 {done} 项（{}），跳过 {} 项",
+        rc_core::human(bytes),
+        failures.len()
+    );
+    if let Some(e) = failures.first() {
+        msg.push_str(" · ");
+        msg.push_str(e)
+    }
+    Ok(msg)
+}
+pub fn automatic(db: &Store, prefs: &Settings, at: u64) -> Result<Option<String>> {
+    let Some(since) = prefs.auto_purge_since.filter(|t| *t > 0) else {
+        return Ok(None);
+    };
+    let mut candidates = due(&db.read(true)?, prefs.retention_days, at);
+    candidates.retain(|r| r.at > since);
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    purge_batch(db, &candidates, prefs.retention_days, at).map(Some)
+}
 
 fn dest(p: &Path, id: &str) -> Result<PathBuf> {
     if Uuid::parse_str(id).is_err() {
@@ -166,13 +222,28 @@ fn round_trip() {
     item.stamp = stamp(&p);
     let id = isolate(&db, &app, &[], &item).unwrap();
     let path = dest(&p, &id).unwrap().join("example.txt");
+    let row = db.read(true).unwrap().remove(0);
+    let at = row.at + 30 * 86400;
+    assert!(!row.expired(30, at - 1));
+    assert!(row.expired(30, at));
+    assert!(!row.expired(0, at));
+    let mut settings = Settings::default();
+    assert!(automatic(&db, &settings, at).unwrap().is_none());
+    settings.auto_purge_since = Some(row.at);
+    assert!(automatic(&db, &settings, at).unwrap().is_none());
+    settings.auto_purge_since = Some(row.at - 1);
     std::fs::write(&path, "changed").unwrap();
     assert!(purge(&db, &id).is_err());
     std::fs::write(&path, "xyz").unwrap();
     assert!(purge(&db, &id).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"xyz");
     std::fs::write(&path, "abc").unwrap();
-    purge(&db, &id).unwrap();
+    assert!(
+        automatic(&db, &settings, at)
+            .unwrap()
+            .unwrap()
+            .contains("已清理 1 项")
+    );
     assert!(!path.exists());
     assert!(purge(&db, &id).is_err());
     std::fs::remove_dir(dir).unwrap();

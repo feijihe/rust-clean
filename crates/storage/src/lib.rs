@@ -8,6 +8,7 @@ pub struct Settings {
     pub theme: String,
     pub language: String,
     pub retention_days: u32,
+    pub auto_purge_since: Option<u64>,
     pub other_users: bool,
     pub rules: Vec<Rule>,
 }
@@ -22,6 +23,7 @@ impl Default for Settings {
             theme: "system".into(),
             language: "zh-CN".into(),
             retention_days: 30,
+            auto_purge_since: None,
             other_users: false,
             rules: vec![],
         }
@@ -44,6 +46,38 @@ pub struct Receipt {
     pub fingerprint: Option<String>,
 }
 impl Record {
+    pub fn age_days(&self, at: u64) -> u64 {
+        at.saturating_sub(self.at) / 86400
+    }
+    pub fn expired(&self, days: u32, at: u64) -> bool {
+        self.stage == "隔离"
+            && days > 0
+            && self.at > 0
+            && self.age_days(at) >= u64::from(days)
+            && self
+                .receipt()
+                .is_ok_and(|r| r.fingerprint.is_some() && r.stamp.is_some())
+    }
+    pub fn summary(&self, at: u64) -> String {
+        let age = match self.age_days(at) {
+            0 => "24 小时内".into(),
+            d => format!("{d} 天前"),
+        };
+        match self.receipt() {
+            Ok(r) => format!(
+                "{}  ·  {}  ·  {}{}",
+                r.app,
+                rc_core::human(r.bytes),
+                age,
+                if r.fingerprint.is_some() {
+                    ""
+                } else {
+                    "  ·  旧版备份"
+                }
+            ),
+            Err(_) => format!("{age}  ·  {}", self.detail),
+        }
+    }
     pub fn receipt(&self) -> Result<Receipt> {
         if self.detail.starts_with('[') {
             let (app, stamp, bytes) = serde_json::from_str(&self.detail).map_err(err)?;
@@ -73,6 +107,7 @@ fn old_receipts_remain_restorable() {
     assert_eq!(receipt.bytes, 1024);
     assert_eq!(receipt.stamp, Some((1, 2, 3)));
     assert!(receipt.fingerprint.is_none());
+    assert!(!db.read(true).unwrap()[0].expired(30, now() + 31 * 86400));
 }
 pub fn home() -> Result<PathBuf> {
     let exe = std::env::current_exe().map_err(err)?;

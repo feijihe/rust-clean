@@ -27,6 +27,8 @@ const NAV: [(&str, &str, &str); 6] = [
 type Cx<'a> = Context<'a, Desk>;
 #[derive(Clone)]
 enum Pending {
+    AutoCleanup,
+    Expired(Vec<Record>),
     Batch(Vec<Software>),
     Purge(String),
     Official(bool),
@@ -34,6 +36,8 @@ enum Pending {
     Restore(String),
 }
 struct Desk {
+    retention: u32,
+    auto: bool,
     processes: Vec<win::process::Running>,
     selected: BTreeSet<usize>,
     batch: Vec<(Software, String, Vec<Item>)>,
@@ -95,6 +99,8 @@ impl Desk {
         })
         .detach();
         let mut this = Self {
+            retention: prefs.retention_days,
+            auto: prefs.auto_purge_since.is_some(),
             processes: vec![],
             selected: BTreeSet::new(),
             batch: Vec::new(),
@@ -116,7 +122,20 @@ impl Desk {
             cancel: None,
             english,
         };
-        this.load(target, cx);
+        if this.auto {
+            this.task(
+                "正在核对到期备份…",
+                move || {
+                    Ok(Store::open()
+                        .and_then(|db| rc_quarantine::automatic(&db, &prefs, rc_core::now()))
+                        .unwrap_or_else(|e| Some(format!("未完成到期检查 · {e}"))))
+                },
+                move |s, result, cx| s.load_with_status(target, result.unwrap_or_default(), cx),
+                cx,
+            )
+        } else {
+            this.load(target, cx)
+        }
         this
     }
     fn task<T: Send + 'static>(
@@ -150,10 +169,14 @@ impl Desk {
         .detach();
     }
     fn load(&mut self, target: Option<String>, cx: &mut Cx) {
+        self.load_with_status(target, String::new(), cx)
+    }
+    fn load_with_status(&mut self, target: Option<String>, message: String, cx: &mut Cx) {
         self.task(
             "读取安装记录…",
             || Ok(win::list()),
             move |s, apps, cx| {
+                s.status = message;
                 s.apps = apps;
                 s.selected.clear();
                 s.refilter(&s.input.read(cx).value());
@@ -355,6 +378,26 @@ impl Desk {
             return;
         }
         match self.pending.take() {
+            Some(Pending::AutoCleanup) => self.set_retention(self.retention, true, cx),
+            Some(Pending::Expired(rows)) => {
+                let days = self.retention;
+                self.task(
+                    "正在校验并清理到期备份…",
+                    move || {
+                        let db = Store::open()?;
+                        if rc_storage::settings()?.retention_days != days {
+                            return Err("保留期限已改变，请刷新".into());
+                        }
+                        let msg = rc_quarantine::purge_batch(&db, &rows, days, rc_core::now())?;
+                        Ok((msg, db.read(true)?))
+                    },
+                    |s, (msg, rows), _| {
+                        s.records = rows;
+                        s.status = msg
+                    },
+                    cx,
+                )
+            }
             Some(Pending::Batch(targets)) => self.task(
                 "依次等待各官方卸载器退出，完成后扫描残留…",
                 move || {
@@ -769,6 +812,27 @@ impl Desk {
             .into_any_element()
     }
 
+    fn set_retention(&mut self, days: u32, auto: bool, cx: &mut Cx) {
+        self.status = rc_storage::settings()
+            .and_then(|mut p| {
+                p.retention_days = days;
+                p.auto_purge_since = if auto {
+                    Some(p.auto_purge_since.unwrap_or_else(rc_core::now))
+                } else {
+                    None
+                };
+                rc_storage::save(&p)
+            })
+            .map_or_else(
+                |e| e,
+                |_| {
+                    self.retention = days;
+                    self.auto = auto;
+                    "隔离区设置已保存".into()
+                },
+            );
+        cx.notify()
+    }
     fn other(&self, cx: &mut Cx) -> AnyElement {
         let t = cx.theme();
         let border = t.border;
@@ -1002,6 +1066,45 @@ impl Desk {
                 )
             }
         } else if self.page == 3 || self.page == 4 {
+            if self.page == 3 {
+                let now = rc_core::now();
+                let count = self
+                    .records
+                    .iter()
+                    .filter(|r| r.expired(self.retention, now))
+                    .count();
+                let bytes = self
+                    .records
+                    .iter()
+                    .filter_map(|r| r.receipt().ok())
+                    .map(|v| v.bytes)
+                    .sum::<u64>();
+                panel = panel.child(
+                    h_flex()
+                        .justify_between()
+                        .child(format!(
+                            "{} 项  ·  {}  ·  保留 {} 天  ·  {} 项到期",
+                            self.records.len(),
+                            human(bytes),
+                            self.retention,
+                            count
+                        ))
+                        .when(count > 0, |v| {
+                            v.child(
+                                Button::new("expired")
+                                    .label(self.tr("查看到期备份", "Review expired"))
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.pending = Some(Pending::Expired(rc_quarantine::due(
+                                            &s.records,
+                                            s.retention,
+                                            rc_core::now(),
+                                        )));
+                                        cx.notify()
+                                    })),
+                            )
+                        }),
+                );
+            }
             if self.records.is_empty() {
                 panel = panel.child(
                     div()
@@ -1035,7 +1138,7 @@ impl Desk {
                                                         .text_xs()
                                                         .text_color(muted)
                                                         .truncate()
-                                                        .child(r.detail.clone()),
+                                                        .child(r.summary(rc_core::now())),
                                                 ),
                                         )
                                         .when(s.page == 3 && r.stage == "隔离", |v| {
@@ -1096,6 +1199,12 @@ impl Desk {
             }
             panel = panel
                 .child(themes)
+                .child(div().mt_3().child(self.tr("隔离区保留期限","Quarantine retention")))
+                .child(h_flex().gap_2().children([7,30,60,90].into_iter().map(|d|{
+                    Button::new(("keep",d as usize)).when(d==self.retention,|b|b.primary()).label(format!("{d} 天")).on_click(cx.listener(move|s,_,_,cx|s.set_retention(d,s.auto,cx)))
+                })).child(Button::new("auto-purge").label(if self.auto{"关闭到期自动清理"}else{"启用到期自动清理…"}).on_click(cx.listener(|s,_,_,cx|{
+                    if s.auto{s.set_retention(s.retention,false,cx)}else{s.pending=Some(Pending::AutoCleanup);cx.notify()}
+                }))))
                 .child(
                     h_flex()
                         .gap_2()
@@ -1185,8 +1294,8 @@ impl Desk {
                     ),
                 )
                 .child(self.tr(
-                    "隔离仅移动文件，不自动永久删除。官方卸载操作无法通过隔离区撤销。",
-                    "Quarantine moves files. Vendor uninstallers cannot be rolled back here.",
+                    "自动清理只处理启用后新增且通过校验的到期备份。官方卸载操作无法通过隔离区撤销。",
+                    "Automatic cleanup only applies to verified backups created after enabling it.",
                 ))
         }
         panel.into_any_element()
@@ -1290,6 +1399,18 @@ impl Render for Desk {
         );
         if let Some(p) = &self.pending {
             let text = match p {
+                Pending::AutoCleanup => format!(
+                    "启用后，每次启动图形界面都会永久删除保留满 {} 天的新备份。仅限本次启用后新增且通过内容校验的项目。旧备份不受影响。删除无法撤销。",
+                    self.retention
+                ),
+                Pending::Expired(rows) => format!(
+                    "永久删除以下 {} 项备份，无法撤销。\n\n{}",
+                    rows.len(),
+                    rows.iter()
+                        .map(|r| format!("{}  ·  {}", r.source, r.summary(rc_core::now())))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
                 Pending::Batch(apps) => format!(
                     "即将依次卸载 {} 个应用。请保存工作，官方卸载器的改动可能无法恢复。遇到失败或取消会停止队列。\n\n{}",
                     apps.len(),

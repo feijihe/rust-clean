@@ -92,8 +92,19 @@ enum Cmd {
 #[derive(Subcommand)]
 enum Recovery {
     List,
-    Purge { id: String },
-    Restore { id: String },
+    /// 预览到期且有内容校验的备份
+    Expired,
+    /// 复查并永久清理到期备份
+    PurgeExpired {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    Purge {
+        id: String,
+    },
+    Restore {
+        id: String,
+    },
 }
 fn confirm(s: &str) -> Result<()> {
     if !io::stdin().is_terminal() {
@@ -299,6 +310,21 @@ pub fn run() -> Result<()> {
         Cmd::Quarantine { action } => {
             let db = Store::open()?;
             match action {
+                Recovery::Expired | Recovery::PurgeExpired { .. } => {
+                    let days = rc_storage::settings()?.retention_days;
+                    let now = rc_core::now();
+                    let rows = rc_quarantine::due(&db.read(true)?, days, now);
+                    println!("{}", report(&rows, if json { "json" } else { "txt" })?);
+                    if !rows.is_empty()
+                        && matches!(action, Recovery::PurgeExpired { dry_run: false })
+                    {
+                        confirm(&format!(
+                            "永久清空以上 {} 项已满 {days} 天的备份？无法撤销。",
+                            rows.len()
+                        ))?;
+                        eprintln!("{}", rc_quarantine::purge_batch(&db, &rows, days, now)?)
+                    }
+                }
                 Recovery::List => println!(
                     "{}",
                     report(&db.read(true)?, if json { "json" } else { "txt" })?
