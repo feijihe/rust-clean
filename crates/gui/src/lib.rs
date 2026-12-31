@@ -30,6 +30,47 @@ static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
     ))
 });
 
+// Bundle the app's icons and the controls used by GPUI's input and button components.
+gpui_kit::assets::icon_assets!(
+    AppAssets,
+    [
+        LayoutGrid,
+        FolderOpen,
+        ScanSearch,
+        Archive,
+        Clock,
+        Settings,
+        Package,
+        Square,
+        SquareCheck,
+        Lock,
+        ShieldCheck,
+        WindowMinimize,
+        WindowMaximize,
+        WindowRestore,
+        WindowClose,
+        ChevronDown,
+        ChevronLeft,
+        ChevronRight,
+        ChevronUp,
+        Asterisk,
+        CaseSensitive,
+        Check,
+        Close,
+        Copy,
+        Eye,
+        EyeOff,
+        File,
+        Loader,
+        Minus,
+        Plus,
+        Regex,
+        Replace,
+        Search,
+        WholeWord,
+    ]
+);
+
 const NAV: [(&str, &str, &str); 6] = [
     ("已安装软件", "Applications", "layout-grid"),
     ("强制卸载", "Force removal", "folder-open"),
@@ -1786,7 +1827,7 @@ impl Render for Desk {
 }
 pub fn run(target: Option<String>) {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.on_window_closed(|cx, _| {
