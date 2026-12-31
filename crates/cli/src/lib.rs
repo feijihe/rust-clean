@@ -176,7 +176,9 @@ fn choose(a: &App, all: &[App], select: &[usize], dry: bool, json: bool) -> Resu
         .map(|i| i.path.display().to_string())
         .collect::<Vec<_>>()
         .join("\n");
-    confirm(&format!("将以下路径移至隔离区，可能包含个人数据\n{paths}"))?;
+    confirm(&format!(
+        "将以下文件移至隔离区，HKCU 配置键在原位置改名备份，可能包含个人数据\n{paths}"
+    ))?;
     for id in engine::quarantine(a, &picked)? {
         eprintln!("已隔离 {id}")
     }

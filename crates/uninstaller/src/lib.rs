@@ -24,6 +24,19 @@ pub fn discover(a: &App, all: &[App], drives: &[PathBuf], cancel: &rc_core::Prog
         }
     }
     rows.extend(win::associations(a, cancel));
+    if !cancel.checkpoint()
+        && let Some(key) = win::settings_key::candidate(a, all)
+    {
+        rows.retain(|r| {
+            !["32", "64"].iter().any(|view| {
+                r.path.to_string_lossy().eq_ignore_ascii_case(&format!(
+                    r"HKCU:{view}\SOFTWARE\{}\{}",
+                    a.publisher, a.name
+                ))
+            })
+        });
+        rows.push(key);
+    }
     if settings.other_users
         && rc_scanner::safe_component(&a.name)
         && let Some(current) = std::env::var_os("USERPROFILE").map(PathBuf::from)
@@ -44,6 +57,7 @@ pub fn discover(a: &App, all: &[App], drives: &[PathBuf], cancel: &rc_core::Prog
                 let path = dir.path().join("AppData").join(sub).join(&a.name);
                 if path.exists() && !rc_scanner::linked(&path) {
                     rows.push(Item {
+                        registry: None,
                         path,
                         risk: Risk::Protected,
                         reason: "其他用户同名目录，仅查看".into(),

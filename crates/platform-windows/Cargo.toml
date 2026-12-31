@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+sha2="0.11"
 rc-core.workspace = true
 windows.workspace = true
 winreg.workspace = true

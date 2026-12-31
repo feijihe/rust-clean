@@ -234,6 +234,7 @@ pub fn scan(
         out.insert(
             key(&p),
             Item {
+                registry: None,
                 stamp: stamp(&p),
                 path: p,
                 risk,

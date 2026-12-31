@@ -1024,7 +1024,7 @@ impl Desk {
                                                 Risk::Cache => s.tr("缓存", "Cache"),
                                             }),
                                     )
-                                    .child(if r.stamp.is_some() {
+                                    .child(if r.stamp.is_some() || r.registry.is_some() {
                                         human(r.bytes)
                                     } else {
                                         "—".into()
@@ -1141,18 +1141,30 @@ impl Desk {
                                                         .child(r.summary(rc_core::now())),
                                                 ),
                                         )
-                                        .when(s.page == 3 && r.stage == "隔离", |v| {
-                                            v.child(
-                                                Button::new(("purge", i))
-                                                    .ghost()
-                                                    .label(s.tr("永久删除", "Delete permanently"))
-                                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                                        s.pending =
-                                                            Some(Pending::Purge(purge_id.clone()));
-                                                        cx.notify()
-                                                    })),
-                                            )
-                                        })
+                                        .when(
+                                            s.page == 3
+                                                && matches!(
+                                                    r.stage.as_str(),
+                                                    "隔离" | "注册表隔离"
+                                                ),
+                                            |v| {
+                                                v.child(
+                                                    Button::new(("purge", i))
+                                                        .ghost()
+                                                        .label(
+                                                            s.tr("永久删除", "Delete permanently"),
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |s, _, _, cx| {
+                                                                s.pending = Some(Pending::Purge(
+                                                                    purge_id.clone(),
+                                                                ));
+                                                                cx.notify()
+                                                            },
+                                                        )),
+                                                )
+                                            },
+                                        )
                                         .when(s.page == 3, |v| {
                                             v.child(
                                                 Button::new(("restore", i))
@@ -1428,7 +1440,7 @@ impl Render for Desk {
                         .unwrap_or_default()
                 ),
                 Pending::Move => format!(
-                    "核对以下路径，整个目录将被移至隔离区，可能包含个人数据。\n{}",
+                    "请核对路径和个人数据。目录会整体移入隔离区，勾选的 HKCU 配置键会在原位置改名备份，软件将无法读取原配置。\n{}",
                     self.checked
                         .iter()
                         .map(|&i| self.results[i].path.display().to_string())

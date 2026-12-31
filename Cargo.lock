@@ -5664,6 +5664,7 @@ name = "rc-platform-windows"
 version = "0.1.0"
 dependencies = [
  "rc-core",
+ "sha2",
  "walkdir",
  "windows 0.62.2",
  "winreg",
@@ -5674,6 +5675,7 @@ name = "rc-quarantine"
 version = "0.1.0"
 dependencies = [
  "rc-core",
+ "rc-platform-windows",
  "rc-scanner",
  "rc-storage",
  "serde_json",
@@ -5681,6 +5683,7 @@ dependencies = [
  "uuid",
  "walkdir",
  "windows 0.62.2",
+ "winreg",
 ]
 
 [[package]]

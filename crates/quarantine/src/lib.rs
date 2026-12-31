@@ -1,6 +1,7 @@
 mod integrity;
 use integrity::fingerprint;
 use rc_core::{App, Item, Result, Risk};
+use rc_platform_windows::settings_key;
 use rc_scanner::{linked, measure, protected, stamp};
 use rc_storage::Store;
 use rc_storage::{Record, Settings};
@@ -85,6 +86,22 @@ fn move_new(from: &Path, to: &Path) -> Result<()> {
     unsafe { MoveFileW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr())) }.map_err(|e| e.to_string())
 }
 pub fn isolate(db: &Store, app: &App, all: &[App], item: &Item) -> Result<String> {
+    if let Some(target) = &item.registry {
+        if settings_key::candidate(app, all).as_ref() != Some(item) {
+            return Err("软件配置已变化，请重新扫描".into());
+        }
+        let id = Uuid::new_v4().to_string();
+        let destination = settings_key::backup_path(target, &id)?;
+        let source = settings_key::path(target, &target.product);
+        let detail = serde_json::to_string(target).map_err(|e| e.to_string())?;
+        db.log(&id, "注册表移动中", &source, &destination, &detail)?;
+        if let Err(e) = settings_key::rename(target, &id, false) {
+            db.log(&id, "注册表隔离失败", &source, &destination, &e)?;
+            return Err(e);
+        }
+        db.log(&id, "注册表隔离", &source, &destination, &detail)?;
+        return Ok(id);
+    }
     let p = &item.path;
     if item.risk == Risk::Protected
         || protected(p, all, app)
@@ -131,8 +148,19 @@ pub fn purge(db: &Store, id: &str) -> Result<()> {
     let row = db
         .read(true)?
         .into_iter()
-        .find(|r| r.id == id && r.stage == "隔离")
+        .find(|r| r.id == id && matches!(r.stage.as_str(), "隔离" | "注册表隔离"))
         .ok_or("记录不可清空")?;
+    if row.stage == "注册表隔离" {
+        let key = registry_record(&row)?;
+        settings_key::purge(&key, id)?;
+        return db.log(
+            id,
+            "注册表已清空",
+            &row.source,
+            &row.destination,
+            &row.detail,
+        );
+    }
     let src = Path::new(&row.source);
     let target = dest(src, id)?;
     let receipt = row.receipt()?;
@@ -166,12 +194,33 @@ pub fn purge(db: &Store, id: &str) -> Result<()> {
     let _ = std::fs::remove_dir(target.parent().unwrap());
     Ok(())
 }
+fn registry_record(row: &Record) -> Result<rc_core::RegistryTarget> {
+    let key: rc_core::RegistryTarget =
+        serde_json::from_str(&row.detail).map_err(|e| e.to_string())?;
+    if settings_key::path(&key, &key.product) != row.source
+        || settings_key::backup_path(&key, &row.id)? != row.destination
+    {
+        return Err("备份记录与来源不符".into());
+    }
+    Ok(key)
+}
 pub fn restore(db: &Store, id: &str) -> Result<()> {
     let row = db
         .read(true)?
         .into_iter()
         .find(|r| r.id == id)
         .ok_or("未找到隔离记录")?;
+    if row.stage.starts_with("注册表") {
+        let key = registry_record(&row)?;
+        settings_key::rename(&key, id, true)?;
+        return db.log(
+            id,
+            "注册表已恢复",
+            &row.source,
+            &row.destination,
+            &row.detail,
+        );
+    }
     let p = Path::new(&row.source);
     let dst = dest(p, id)?;
     let identity = row.receipt()?.stamp;
@@ -191,6 +240,58 @@ pub fn restore(db: &Store, id: &str) -> Result<()> {
     Ok(())
 }
 #[test]
+#[ignore = "creates a temporary, volatile registry key below HKCU Software"]
+fn registry_round_trip() {
+    use winreg::{RegKey, enums::*};
+    struct Fixture(String);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+        }
+    }
+    let publisher = format!("RustCleanTest-{}", Uuid::new_v4());
+    let root = format!(r"Software\{publisher}");
+    let (parent, created) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey_with_options_flags(&root, REG_OPTION_VOLATILE, KEY_ALL_ACCESS)
+        .unwrap();
+    assert_eq!(created, REG_CREATED_NEW_KEY);
+    let _clean = Fixture(root);
+    let app = App {
+        id: "HKCU:64:demo".into(),
+        name: "示例应用".into(),
+        publisher,
+        ..App::default()
+    };
+    let make_key = || {
+        parent
+            .create_subkey_with_options_flags(&app.name, REG_OPTION_VOLATILE, KEY_ALL_ACCESS)
+            .unwrap()
+            .0
+    };
+    make_key().set_value("Width", &320u32).unwrap();
+    let db = Store::at(Path::new(":memory:")).unwrap();
+    let item = settings_key::candidate(&app, &[]).unwrap();
+    let mut other = app.clone();
+    other.id = "HKLM:64:duplicate".into();
+    assert!(settings_key::candidate(&app, &[other]).is_none());
+    make_key().set_value("Width", &640u32).unwrap();
+    assert!(isolate(&db, &app, &[], &item).is_err());
+    make_key().set_value("Width", &320u32).unwrap();
+    let id = isolate(&db, &app, &[], &item).unwrap();
+    assert!(parent.open_subkey(&app.name).is_err());
+    assert!(due(&db.read(true).unwrap(), 30, u64::MAX).is_empty());
+    make_key().set_value("Width", &999u32).unwrap();
+    assert!(restore(&db, &id).is_err());
+    assert_eq!(make_key().get_value::<u32, _>("Width").unwrap(), 999);
+    parent.delete_subkey(&app.name).unwrap();
+    restore(&db, &id).unwrap();
+    assert_eq!(make_key().get_value::<u32, _>("Width").unwrap(), 320);
+    let id = isolate(&db, &app, &[], &item).unwrap();
+    purge(&db, &id).unwrap();
+    assert_eq!(parent.query_info().unwrap().sub_keys, 0);
+    assert!(db.read(true).unwrap().is_empty())
+}
+#[test]
 fn round_trip() {
     let dir = std::env::current_dir()
         .unwrap()
@@ -204,6 +305,7 @@ fn round_trip() {
     };
     let db = Store::at(Path::new(":memory:")).unwrap();
     let mut item = Item {
+        registry: None,
         path: p.clone(),
         risk: Risk::Review,
         reason: String::new(),

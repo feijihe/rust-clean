@@ -63,6 +63,11 @@ impl Record {
             0 => "24 小时内".into(),
             d => format!("{d} 天前"),
         };
+        if self.stage.starts_with("注册表")
+            && let Ok(k) = serde_json::from_str::<rc_core::RegistryTarget>(&self.detail)
+        {
+            return format!("{}  ·  {}  ·  {age}", k.publisher, k.product);
+        }
         match self.receipt() {
             Ok(r) => format!(
                 "{}  ·  {}  ·  {}{}",
@@ -160,7 +165,7 @@ impl Store {
     }
     pub fn read(&self, active: bool) -> Result<Vec<Record>> {
         let select = if active {
-            "SELECT id,at,stage,source,destination,detail FROM events WHERE seq IN (SELECT max(seq) FROM events GROUP BY id) AND stage IN ('隔离','移动中','恢复中') ORDER BY seq DESC"
+            "SELECT id,at,stage,source,destination,detail FROM events WHERE seq IN (SELECT max(seq) FROM events GROUP BY id) AND stage IN ('隔离','移动中','恢复中','注册表隔离','注册表移动中') ORDER BY seq DESC"
         } else {
             "SELECT id,at,stage,source,destination,detail FROM events ORDER BY seq DESC"
         };

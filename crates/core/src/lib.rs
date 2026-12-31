@@ -100,7 +100,15 @@ pub enum Risk {
     Protected,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistryTarget {
+    pub publisher: String,
+    pub product: String,
+    pub digest: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<RegistryTarget>,
     pub stamp: Option<(u64, u64, u64)>,
     pub path: PathBuf,
     pub risk: Risk,

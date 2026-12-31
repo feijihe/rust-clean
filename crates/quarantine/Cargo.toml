@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+rc-platform-windows.workspace = true
 sha2 = "0.11"
 walkdir.workspace = true
 rc-scanner.workspace = true
@@ -12,3 +13,6 @@ rc-storage.workspace = true
 uuid.workspace = true
 serde_json.workspace = true
 windows.workspace = true
+
+[dev-dependencies]
+winreg.workspace = true

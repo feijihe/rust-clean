@@ -29,6 +29,7 @@ pub fn associations(app: &App, cancel: &rc_core::Progress) -> Vec<Item> {
         rows.insert(
             path.clone(),
             Item {
+                registry: None,
                 path: path.into(),
                 reason: format!("{why} · 系统关联，仅供核对"),
                 risk: Risk::Protected,

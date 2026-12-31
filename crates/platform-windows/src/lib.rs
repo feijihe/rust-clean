@@ -2,6 +2,7 @@ mod associations;
 mod menu;
 mod paths;
 pub mod process;
+pub mod settings_key;
 pub use associations::associations;
 pub use menu::context_menu;
 pub use paths::split_exe;
