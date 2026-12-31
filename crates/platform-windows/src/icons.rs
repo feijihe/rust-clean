@@ -15,7 +15,7 @@ use windows::{
 pub const SIZE: u32 = 48;
 
 /// Everything needed to load an icon, independent of list order and selection.
-#[derive(Clone, Hash)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 pub struct IconSource {
     display: String,
     name: String,

@@ -5651,6 +5651,7 @@ name = "rc-gui"
 version = "0.2.0"
 dependencies = [
  "gpui-kit",
+ "image",
  "rc-core",
  "rc-platform-windows",
  "rc-quarantine",

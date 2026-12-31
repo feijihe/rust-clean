@@ -1,4 +1,5 @@
 extern crate gpui_kit as gpui;
+mod icons;
 mod results;
 use gpui_kit::{
     component::{
@@ -44,6 +45,7 @@ struct Desk {
     selected: BTreeSet<usize>,
     batch: Vec<(Software, String, Vec<Item>)>,
     apps: Vec<Software>,
+    icons: icons::Icons,
     visible: Vec<usize>,
     active: Option<Software>,
     input: Entity<InputState>,
@@ -108,6 +110,7 @@ impl Desk {
             selected: BTreeSet::new(),
             batch: Vec::new(),
             apps: vec![],
+            icons: icons::Icons::default(),
             visible: vec![],
             active: None,
             input,
@@ -175,15 +178,19 @@ impl Desk {
     fn load(&mut self, target: Option<String>, cx: &mut Cx) {
         self.load_with_status(target, String::new(), cx)
     }
+    fn replace_apps(&mut self, apps: Vec<Software>, cx: &mut Cx) {
+        self.icons.clear(cx);
+        self.apps = apps;
+        self.selected.clear();
+        self.refilter(&self.input.read(cx).value());
+    }
     fn load_with_status(&mut self, target: Option<String>, message: String, cx: &mut Cx) {
         self.task(
             "读取安装记录…",
             || Ok(win::list()),
             move |s, apps, cx| {
                 s.status = message;
-                s.apps = apps;
-                s.selected.clear();
-                s.refilter(&s.input.read(cx).value());
+                s.replace_apps(apps, cx);
                 s.active = None;
                 if let Some(q) = target {
                     let verb = std::env::args_os().nth(2).unwrap_or_default();
@@ -425,9 +432,7 @@ impl Desk {
                     Ok((win::list(), summary))
                 },
                 |s, (apps, summary), cx| {
-                    s.apps = apps;
-                    s.refilter(&s.input.read(cx).value());
-                    s.selected.clear();
+                    s.replace_apps(apps, cx);
                     s.active = None;
                     s.batch = summary;
                     s.page = 2;
@@ -447,9 +452,7 @@ impl Desk {
                         Ok((msg, a, win::list()))
                     },
                     move |s, (msg, a, apps), cx| {
-                        s.apps = apps;
-                        s.refilter(&s.input.read(cx).value());
-                        s.selected.clear();
+                        s.replace_apps(apps, cx);
                         s.pending = None;
                         s.active = Some(a);
                         s.status = msg;
@@ -492,9 +495,10 @@ impl Desk {
             None => {}
         }
     }
-    fn row(&self, i: usize, cx: &mut Cx) -> Stateful<Div> {
-        let t = cx.theme();
+    fn row(&mut self, i: usize, window: &mut Window, cx: &mut Cx) -> Stateful<Div> {
         let a = &self.apps[self.visible[i]];
+        let icon = self.icons.show(a, window, cx);
+        let t = cx.theme();
         let idx = self.visible[i];
         let selected = self.active.as_ref().is_some_and(|b| a.id == b.id);
         let hover = t.muted;
@@ -530,16 +534,7 @@ impl Desk {
                         cx.notify()
                     })),
             )
-            .child(
-                h_flex()
-                    .size(px(32.))
-                    .justify_center()
-                    .rounded_md()
-                    .bg(t.background)
-                    .border_1()
-                    .border_color(t.border)
-                    .child(ico("package")),
-            )
+            .child(icon)
             .child(
                 v_flex()
                     .flex_1()
@@ -574,7 +569,7 @@ impl Desk {
         }
         r.child(cell(a.size(), 76.)).child(ico("chevron-right"))
     }
-    fn software(&self, cx: &mut Cx) -> AnyElement {
+    fn software(&mut self, window: &mut Window, cx: &mut Cx) -> AnyElement {
         let t = cx.theme();
         let line = t.border;
         let muted = t.muted_foreground;
@@ -639,8 +634,8 @@ impl Desk {
                 uniform_list(
                     "applications",
                     self.visible.len(),
-                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|i| s.row(i, cx)).collect()
+                    cx.processor(|s, range: std::ops::Range<usize>, window, cx| {
+                        range.map(|i| s.row(i, window, cx)).collect()
                     }),
                 )
                 .flex_1(),
@@ -679,10 +674,17 @@ impl Desk {
                         ),
                 )
                 .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(a.name.clone()),
+                    h_flex()
+                        .gap_2()
+                        .child(self.icons.show(a, window, cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(a.name.clone()),
+                        ),
                 )
                 .child(a.publisher.clone())
                 .child(format!(
@@ -1391,7 +1393,7 @@ fn ico(name: &str) -> impl IntoElement {
         .size(px(16.))
 }
 impl Render for Desk {
-    fn render(&mut self, _: &mut Window, cx: &mut Cx) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let t = cx.theme();
         let (bg, fg, muted, line, hover) = (
             t.background,
@@ -1620,7 +1622,7 @@ impl Render for Desk {
                 )
         } else {
             main = main.child(div().flex_1().min_h_0().child(if self.page == 0 {
-                self.software(cx)
+                self.software(window, cx)
             } else {
                 self.other(cx)
             }))
