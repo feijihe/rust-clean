@@ -1,4 +1,5 @@
 mod associations;
+pub mod icons;
 mod menu;
 mod paths;
 pub mod process;

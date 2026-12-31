@@ -6,6 +6,6 @@ version.workspace = true
 [dependencies]
 sha2="0.11"
 rc-core.workspace = true
-windows.workspace = true
+windows = { workspace = true, features = ["Win32_Graphics_Gdi"] }
 winreg.workspace = true
 walkdir.workspace = true

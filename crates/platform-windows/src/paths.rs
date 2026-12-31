@@ -21,12 +21,15 @@ pub fn split_exe(raw: &str) -> Option<(&str, &str)> {
     }
     Some((exe, args.trim()))
 }
-pub fn icon_file(s: &str) -> Option<PathBuf> {
-    let base = s
+pub(super) fn icon_source(s: &str) -> Option<(PathBuf, i32)> {
+    let (base, index) = s
         .rsplit_once(',')
-        .filter(|(_, suffix)| suffix.trim().parse::<i32>().is_ok())
-        .map_or(s, |(start, _)| start);
-    path(base.trim())
+        .and_then(|(base, suffix)| Some((base, suffix.trim().parse().ok()?)))
+        .unwrap_or((s, 0));
+    Some((path(base)?, index))
+}
+pub fn icon_file(s: &str) -> Option<PathBuf> {
+    icon_source(s).map(|(file, _)| file)
 }
 pub fn infer_location(icon: &str, command: &str) -> Option<PathBuf> {
     let from_icon =
