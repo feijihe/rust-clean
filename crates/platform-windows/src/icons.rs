@@ -25,7 +25,15 @@ pub struct IconSource {
 impl From<&App> for IconSource {
     fn from(app: &App) -> Self {
         Self {
-            display: app.icon.clone(),
+            // Some installers leave trailing bytes after the registry string.
+            display: app
+                .icon
+                .split('\0')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .trim_start_matches('@')
+                .to_owned(),
             name: app.name.clone(),
             location: app.location.clone(),
         }
@@ -35,8 +43,9 @@ impl From<&App> for IconSource {
 impl IconSource {
     /// Read only icon resources. Never invoke a registered command or file handler.
     pub fn load_bgra(&self) -> Option<Vec<u8>> {
-        if let Some((file, index)) = icon_source(self.display.trim().trim_start_matches('@'))
-            && let Some(pixels) = extract(&file, index)
+        let registered = icon_source(&self.display, self.location.as_deref());
+        if let Some((ref file, index)) = registered
+            && let Some(pixels) = extract(file, index)
         {
             return Some(pixels);
         }
@@ -49,20 +58,60 @@ impl IconSource {
         }
         let name = normalized(&self.name);
         let folder = normalized(dir.file_name()?.to_str()?);
-        // Stay in the installation directory. Don't pick an arbitrary helper or uninstaller.
-        let candidate = dir
-            .read_dir()
-            .ok()?
-            .take(256)
-            .flatten()
-            .filter_map(|item| {
-                let file = item.path();
-                let score = rank(&file, &name, &folder)?;
-                Some((score, file))
-            })
-            .max()?;
-        extract(&candidate.1, 0)
+        // Some installers move the .ico to the installation root on upgrade.
+        if let Some((file, index)) = registered
+            && file
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ico"))
+            && file.parent() != Some(dir)
+            && let Some(filename) = file.file_name()
+            && let Some(pixels) = extract(&dir.join(filename), index)
+        {
+            return Some(pixels);
+        }
+        // Bound the search to the root and its conventional binary directory.
+        matching_icon(dir, &name, &folder).or_else(|| {
+            let bin = dir.join("bin");
+            if bin.symlink_metadata().ok()?.file_type().is_dir() {
+                matching_icon(&bin, &name, &folder)
+            } else {
+                None
+            }
+        })
     }
+}
+
+fn matching_icon(dir: &Path, name: &str, folder: &str) -> Option<Vec<u8>> {
+    let mut standalone = None;
+    let mut icon_count = 0;
+    let candidate = dir
+        .read_dir()
+        .ok()?
+        .take(256)
+        .flatten()
+        .filter_map(|item| {
+            let file = item.path();
+            if file
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ico"))
+            {
+                icon_count += 1;
+                standalone = Some(file.clone());
+            }
+            let score = rank(&file, name, folder)?;
+            Some((score, file))
+        })
+        .max();
+    if let Some((_, file)) = candidate
+        && let Some(pixels) = extract(&file, 0)
+    {
+        return Some(pixels);
+    }
+    // Use a lone .ico only for a folder named after this application.
+    if icon_count == 1 && folder.chars().count() >= 3 && name.contains(folder) {
+        return extract(&standalone?, 0);
+    }
+    None
 }
 
 fn normalized(name: &str) -> String {
@@ -226,16 +275,33 @@ mod tests {
     #[test]
     fn parses_resources_and_rejects_nonlocal_paths() {
         assert_eq!(
-            icon_source(r#""D:\My, App\示例.dll", -42"#),
+            icon_source(r#""D:\My, App\示例.dll", -42"#, None),
             Some((PathBuf::from(r"D:\My, App\示例.dll"), -42))
         );
         assert_eq!(
-            icon_source(r"C:\demo,1.ico"),
+            icon_source(r"C:\demo,1.ico", None),
             Some((PathBuf::from(r"C:\demo,1.ico"), 0))
         );
         assert!(!local(Path::new(r"\\server\share\demo.exe")));
         assert!(!local(Path::new(r"\\?\C:\demo.exe")));
         assert!(!local(Path::new(r"C:demo.exe")));
+    }
+
+    #[test]
+    fn resolves_relative_icons_inside_the_application_only() {
+        let dir = Some(Path::new(r"D:\Demo"));
+        assert_eq!(
+            icon_source(r".\res\icon.ico,0", dir),
+            Some((PathBuf::from(r"D:\Demo\res\icon.ico"), 0))
+        );
+        assert!(icon_source(r"..\outside.dll", dir).is_none());
+        assert!(icon_source(r"C:icon.ico", dir).is_none());
+        assert!(icon_source("icon.ico", None).is_none());
+        let source = IconSource::from(&App {
+            icon: "icon.ico\0stale bytes".into(),
+            ..Default::default()
+        });
+        assert_eq!(source.display, "icon.ico");
     }
 
     #[test]

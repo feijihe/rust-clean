@@ -21,15 +21,31 @@ pub fn split_exe(raw: &str) -> Option<(&str, &str)> {
     }
     Some((exe, args.trim()))
 }
-pub(super) fn icon_source(s: &str) -> Option<(PathBuf, i32)> {
+pub(super) fn icon_source(s: &str, location: Option<&Path>) -> Option<(PathBuf, i32)> {
     let (base, index) = s
         .rsplit_once(',')
         .and_then(|(base, suffix)| Some((base, suffix.trim().parse().ok()?)))
         .unwrap_or((s, 0));
-    Some((path(base)?, index))
+    let file = PathBuf::from(expand(base.trim().trim_matches('"')));
+    if file.is_absolute() {
+        return Some((file, index));
+    }
+    // Resolve relative icons only within the registered installation, never
+    // against RustClean's working directory or via a drive-relative prefix.
+    if file.file_name().is_none()
+        || !file.components().all(|part| {
+            matches!(
+                part,
+                std::path::Component::CurDir | std::path::Component::Normal(_)
+            )
+        })
+    {
+        return None;
+    }
+    Some((location?.join(file), index))
 }
 pub fn icon_file(s: &str) -> Option<PathBuf> {
-    icon_source(s).map(|(file, _)| file)
+    icon_source(s, None).map(|(file, _)| file)
 }
 pub fn infer_location(icon: &str, command: &str) -> Option<PathBuf> {
     let from_icon =
