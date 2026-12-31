@@ -4,6 +4,8 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+sha2 = "0.11"
+walkdir.workspace = true
 rc-scanner.workspace = true
 rc-core.workspace = true
 rc-storage.workspace = true

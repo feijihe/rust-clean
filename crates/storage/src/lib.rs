@@ -36,6 +36,44 @@ pub struct Record {
     pub destination: String,
     pub detail: String,
 }
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Receipt {
+    pub app: String,
+    pub stamp: Option<(u64, u64, u64)>,
+    pub bytes: u64,
+    pub fingerprint: Option<String>,
+}
+impl Record {
+    pub fn receipt(&self) -> Result<Receipt> {
+        if self.detail.starts_with('[') {
+            let (app, stamp, bytes) = serde_json::from_str(&self.detail).map_err(err)?;
+            Ok(Receipt {
+                app,
+                stamp,
+                bytes,
+                fingerprint: None,
+            })
+        } else {
+            serde_json::from_str(&self.detail).map_err(err)
+        }
+    }
+}
+#[test]
+fn old_receipts_remain_restorable() {
+    let db = Store::at(Path::new(":memory:")).unwrap();
+    db.log(
+        "old",
+        "隔离",
+        "source",
+        "destination",
+        r#"["Example",[1,2,3],1024]"#,
+    )
+    .unwrap();
+    let receipt = db.read(true).unwrap()[0].receipt().unwrap();
+    assert_eq!(receipt.bytes, 1024);
+    assert_eq!(receipt.stamp, Some((1, 2, 3)));
+    assert!(receipt.fingerprint.is_none());
+}
 pub fn home() -> Result<PathBuf> {
     let exe = std::env::current_exe().map_err(err)?;
     let dir = exe.parent().ok_or("找不到程序目录")?;

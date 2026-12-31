@@ -1,3 +1,5 @@
+mod integrity;
+use integrity::fingerprint;
 use rc_core::{App, Item, Result, Risk};
 use rc_scanner::{linked, measure, protected, stamp};
 use rc_storage::Store;
@@ -43,11 +45,21 @@ pub fn isolate(db: &Store, app: &App, all: &[App], item: &Item) -> Result<String
         p.to_str().ok_or("路径编码不支持")?,
         dst.to_str().ok_or("无效路径")?,
     );
-    let info =
-        serde_json::to_string(&(&app.name, item.stamp, item.bytes)).map_err(|e| e.to_string())?;
+    let info = serde_json::to_string(&rc_storage::Receipt {
+        app: app.name.clone(),
+        stamp: item.stamp,
+        bytes: item.bytes,
+        fingerprint: Some(fingerprint(p)?),
+    })
+    .map_err(|e| e.to_string())?;
     std::fs::create_dir(dir).map_err(|e| e.to_string())?;
-    db.log(&id, "移动中", src, target, &info)?;
+    if let Err(e) = db.log(&id, "移动中", src, target, &info) {
+        let _ = std::fs::remove_dir(dir);
+        return Err(e);
+    }
     if linked(dir) || linked(p) || stamp(p) != item.stamp {
+        db.log(&id, "隔离失败", src, target, "路径发生变化")?;
+        let _ = std::fs::remove_dir(dir);
         return Err("路径发生变化".into());
     }
     if let Err(e) = move_new(p, &dst) {
@@ -67,8 +79,9 @@ pub fn purge(db: &Store, id: &str) -> Result<()> {
         .ok_or("记录不可清空")?;
     let src = Path::new(&row.source);
     let target = dest(src, id)?;
-    let (_, identity, total): (String, Option<(u64, u64, u64)>, u64) =
-        serde_json::from_str(&row.detail).map_err(|e| e.to_string())?;
+    let receipt = row.receipt()?;
+    let identity = receipt.stamp;
+    let total = receipt.bytes;
     if !src.is_absolute()
         || src.components().count() < 4
         || src
@@ -81,6 +94,11 @@ pub fn purge(db: &Store, id: &str) -> Result<()> {
         || stamp(&target) != identity
     {
         return Err("隔离内容已变化，拒绝永久删除".into());
+    }
+    if let Some(expected) = receipt.fingerprint
+        && (fingerprint(&target)? != expected || linked(&target) || stamp(&target) != identity)
+    {
+        return Err("备份内容与隔离时不一致，已保留备份".into());
     }
     let result = if target.is_dir() {
         std::fs::remove_dir_all(&target)
@@ -100,8 +118,7 @@ pub fn restore(db: &Store, id: &str) -> Result<()> {
         .ok_or("未找到隔离记录")?;
     let p = Path::new(&row.source);
     let dst = dest(p, id)?;
-    let (_, identity, _): (String, Option<(u64, u64, u64)>, u64) =
-        serde_json::from_str(&row.detail).map_err(|e| e.to_string())?;
+    let identity = row.receipt()?.stamp;
     if !p.is_absolute()
         || dst != Path::new(&row.destination)
         || identity.is_none()
@@ -151,6 +168,9 @@ fn round_trip() {
     let path = dest(&p, &id).unwrap().join("example.txt");
     std::fs::write(&path, "changed").unwrap();
     assert!(purge(&db, &id).is_err());
+    std::fs::write(&path, "xyz").unwrap();
+    assert!(purge(&db, &id).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"xyz");
     std::fs::write(&path, "abc").unwrap();
     purge(&db, &id).unwrap();
     assert!(!path.exists());

@@ -5677,7 +5677,9 @@ dependencies = [
  "rc-scanner",
  "rc-storage",
  "serde_json",
+ "sha2",
  "uuid",
+ "walkdir",
  "windows 0.62.2",
 ]
 
