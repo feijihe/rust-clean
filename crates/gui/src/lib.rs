@@ -1,4 +1,5 @@
 extern crate gpui_kit as gpui;
+mod results;
 use gpui_kit::{
     component::{
         ActiveTheme, Theme, ThemeMode,
@@ -14,6 +15,7 @@ use rc_core::{App as Software, Item, Risk, human};
 use rc_platform_windows as win;
 use rc_storage::{Record, Store};
 use rc_uninstaller as engine;
+use results::{Row, Tree};
 use std::{collections::BTreeSet, sync::Arc};
 
 const NAV: [(&str, &str, &str); 6] = [
@@ -51,6 +53,7 @@ struct Desk {
     sort: usize,
     reverse: bool,
     results: Vec<Item>,
+    tree: Tree,
     checked: BTreeSet<usize>,
     records: Vec<Record>,
     status: String,
@@ -114,6 +117,7 @@ impl Desk {
             sort: 0,
             reverse: false,
             results: vec![],
+            tree: Tree::default(),
             checked: BTreeSet::new(),
             records: vec![],
             status: String::new(),
@@ -247,6 +251,7 @@ impl Desk {
         self.status.clear();
         self.pending = None;
         self.results.clear();
+        self.tree.reset(&[]);
         self.checked.clear();
         self.active = None;
         if n == 3 || n == 4 {
@@ -283,6 +288,7 @@ impl Desk {
         let Some(a) = self.active.clone() else { return };
         self.page = 2;
         self.results.clear();
+        self.tree.reset(&[]);
         self.checked.clear();
         let cancel = Arc::new(rc_core::Progress::default());
         self.cancel = Some(cancel.clone());
@@ -321,6 +327,7 @@ impl Desk {
             },
             |s, rows, _| {
                 s.results = rows;
+                s.tree.reset(&s.results);
                 s.status = format!(
                     "找到 {} 项 · 请逐项核对，隔离不会释放磁盘空间",
                     s.results.len()
@@ -425,6 +432,7 @@ impl Desk {
                     s.batch = summary;
                     s.page = 2;
                     s.results.clear();
+                    s.tree.reset(&[]);
                     s.checked.clear();
                     s.status = "遇到未完成的卸载会停止队列。选择报告中的软件查看残留。".into();
                 },
@@ -856,6 +864,7 @@ impl Desk {
                             let (a, _, items) = &s.batch[i];
                             s.active = Some(a.clone());
                             s.results = items.clone();
+                            s.tree.reset(&s.results);
                             s.checked.clear();
                             cx.notify()
                         })),
@@ -972,10 +981,55 @@ impl Desk {
                 );
                 let list = uniform_list(
                     "results",
-                    self.results.len(),
+                    self.tree.rows.len(),
                     cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
                         range
-                            .map(|i| {
+                            .map(|index| {
+                                let i = match s.tree.rows[index] {
+                                    Row::Item(i) => i,
+                                    Row::Header(group, count) => {
+                                        let selected = s.tree.selected(group, &s.checked);
+                                        return h_flex()
+                                            .id(("result-group", group as usize))
+                                            .h(px(65.))
+                                            .w_full()
+                                            .px_3()
+                                            .gap_2()
+                                            .cursor_pointer()
+                                            .border_b_1()
+                                            .border_color(border)
+                                            .child(ico(if s.tree.collapsed(group) {
+                                                "chevron-right"
+                                            } else {
+                                                "chevron-down"
+                                            }))
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(group.title(s.english)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px_2()
+                                                    .rounded_full()
+                                                    .bg(cx.theme().muted)
+                                                    .text_xs()
+                                                    .child(count.to_string()),
+                                            )
+                                            .when(selected > 0, |v| {
+                                                v.child(div().text_xs().text_color(muted).child(
+                                                    format!(
+                                                        "{} {selected}",
+                                                        s.tr("已选", "Selected")
+                                                    ),
+                                                ))
+                                            })
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                s.tree.toggle(group);
+                                                cx.notify()
+                                            }));
+                                    }
+                                };
                                 let r = &s.results[i];
                                 let allowed = r.risk != Risk::Protected;
                                 let mark = if !allowed {
@@ -987,9 +1041,10 @@ impl Desk {
                                 };
                                 h_flex()
                                     .id(("result", i))
+                                    .pl_8()
                                     .w_full()
                                     .h(px(65.))
-                                    .px_3()
+                                    .pr_3()
                                     .gap_3()
                                     .border_b_1()
                                     .border_color(border)
@@ -1029,6 +1084,20 @@ impl Desk {
                                     } else {
                                         "—".into()
                                     })
+                                    .child(
+                                        Button::new(("copy-item", i))
+                                            .ghost()
+                                            .label(s.tr("复制", "Copy"))
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                cx.stop_propagation();
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    s.results[i].path.display().to_string(),
+                                                ));
+                                                s.status =
+                                                    s.tr("已复制完整路径", "Path copied").into();
+                                                cx.notify()
+                                            })),
+                                    )
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         if !s.busy && allowed {
                                             if !s.checked.remove(&i) {
