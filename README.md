@@ -1,6 +1,8 @@
-# RustClean 净卸
+# <img src="assets/rustclean.svg" width="36" height="36" alt="" align="absmiddle"> RustClean 净卸
 
 Windows x64 本地软件卸载工具。使用 Rust 和 GPUI Kit 渲染界面。GUI 与 CLI 共用一个可执行文件，运行时无需 Electron、WebView、Node.js 或 Rust 工具链。
+
+拖动左上角的 RustClean 标志或页面标题区可以移动窗口，双击可在最大化和还原之间切换。右上角保留 Windows 窗口按钮。
 
 ## 从安装目录开始
 
@@ -95,6 +97,8 @@ $env:CARGO_HOME = "$PWD\.cargo-home"
 ```
 
 脚本运行格式检查、Release 工作区测试、严格 Clippy 和编译，然后核对进程查询、目录联接、路径和只读预览，把可执行文件复制到 dist。常规构建可用 `cargo build --release --locked`。
+
+侧栏和 Windows 应用图标共用 [rustclean.svg](assets/rustclean.svg)。构建时会自动生成 16 至 256 像素的多尺寸 ICO 并嵌入 EXE，无需单独分发图标文件。
 
 默认测试不写注册表。以下独立集成测试会在当前用户 Software 下分别创建随机命名的配置测试键和模拟卸载登记，验证隔离、冲突保护、恢复和清空，测试结束后清理测试键。
 

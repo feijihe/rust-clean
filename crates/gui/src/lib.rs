@@ -1,4 +1,5 @@
 extern crate gpui_kit as gpui;
+mod chrome;
 mod icons;
 mod results;
 use gpui_kit::{
@@ -1497,25 +1498,12 @@ impl Render for Desk {
             .w(px(182.))
             .flex_shrink_0()
             .h_full()
-            .py_5()
-            .px_3()
+            .pb_5()
             .gap_1()
             .bg(side)
             .border_r_1()
             .border_color(line)
-            .child(
-                h_flex()
-                    .gap(px(10.))
-                    .px_2()
-                    .mb_6()
-                    .child(img(LOGO.clone()).size(px(32.)).flex_shrink_0())
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child("RustClean"),
-                    ),
-            );
+            .child(chrome::brand());
         for (i, (z, e, icon)) in NAV.iter().copied().enumerate() {
             if i == 5 {
                 nav = nav.child(div().flex_1())
@@ -1523,6 +1511,7 @@ impl Render for Desk {
             nav = nav.child(
                 h_flex()
                     .id(("nav", i))
+                    .mx_3()
                     .cursor_pointer()
                     .rounded_md()
                     .h(px(38.))
@@ -1538,7 +1527,7 @@ impl Render for Desk {
             )
         }
         let (z, e, _) = NAV[self.page];
-        let mut main = v_flex().size_full().min_w_0().p_6().gap_4().child(
+        let caption = self.caption(
             h_flex()
                 .gap_3()
                 .child(
@@ -1557,7 +1546,10 @@ impl Render for Desk {
                             .child(self.visible.len().to_string()),
                     )
                 }),
+            window,
+            cx,
         );
+        let mut main = v_flex().flex_1().min_h_0().px_6().pb_6().gap_4();
         if let Some(p) = &self.pending {
             let text = match p {
                 Pending::Registration(snapshot) => {
@@ -1774,7 +1766,14 @@ impl Render for Desk {
             .text_color(fg)
             .bg(bg)
             .child(nav)
-            .child(main)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(caption)
+                    .child(main),
+            )
             .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
                 if !s.busy
                     && let Some(p) = paths.paths().first()
@@ -1803,6 +1802,7 @@ pub fn run(target: Option<String>) {
                     window_min_size: Some(size(px(900.), px(580.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("RustClean  ·  净卸".into()),
+                        appears_transparent: true,
                         ..Default::default()
                     }),
                     ..Default::default()
