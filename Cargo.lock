@@ -5625,7 +5625,7 @@ dependencies = [
 
 [[package]]
 name = "rc-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "rc-core",
@@ -5639,7 +5639,7 @@ dependencies = [
 
 [[package]]
 name = "rc-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nucleo-matcher",
  "pinyin",
@@ -5648,7 +5648,7 @@ dependencies = [
 
 [[package]]
 name = "rc-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui-kit",
  "rc-core",
@@ -5661,7 +5661,7 @@ dependencies = [
 
 [[package]]
 name = "rc-platform-windows"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rc-core",
  "sha2",
@@ -5672,7 +5672,7 @@ dependencies = [
 
 [[package]]
 name = "rc-quarantine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rc-core",
  "rc-platform-windows",
@@ -5688,7 +5688,7 @@ dependencies = [
 
 [[package]]
 name = "rc-scanner"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rc-core",
  "walkdir",
@@ -5697,7 +5697,7 @@ dependencies = [
 
 [[package]]
 name = "rc-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rc-core",
  "rusqlite",
@@ -5708,7 +5708,7 @@ dependencies = [
 
 [[package]]
 name = "rc-uninstaller"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rc-core",
  "rc-platform-windows",
@@ -6070,7 +6070,7 @@ dependencies = [
 
 [[package]]
 name = "rustclean"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rc-cli",
  "rc-gui",
