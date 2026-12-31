@@ -153,8 +153,19 @@ fn inspect(key: &RegKey, app: &App) -> Result<Registration> {
     for name in ["ParentKeyName", "QuietUninstallString", "ReleaseType"] {
         match key.get_value::<String, _>(name) {
             Ok(s) if s.trim().is_empty() => {}
+            // Inno Setup and similar installers commonly register the exact
+            // same executable twice with different silent-mode arguments.
+            Ok(s) if name == "QuietUninstallString" => {
+                let quiet = App {
+                    command: s,
+                    ..app.clone()
+                };
+                if missing(&quiet) != app.missing_uninstaller {
+                    return Err("存在不同的静默卸载入口，请先核对".into());
+                }
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err("此记录关联父组件、更新或备用卸载命令，请先核对".into()),
+            _ => return Err("此记录关联父组件、更新或无法核对的备用卸载命令".into()),
         }
     }
     Ok(Registration {

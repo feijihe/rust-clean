@@ -24,6 +24,16 @@ Windows x64 本地软件卸载工具。使用 Rust 和 GPUI Kit 渲染界面。G
 
 该检查只能识别可读取路径的进程，无法判断其他程序是否打开了目录里的文件。共享安装目录也可能包含其他程序，请逐一核对。
 
+### 软件已经卸载，列表里仍有记录
+
+删除安装目录后，Windows 的卸载登记可能仍然存在。打开「已安装软件 → 卸载器缺失」，选择软件，核对名称、发布者、安装目录和卸载命令。若软件仍在使用，请先尝试修复安装。
+
+1. 确认软件已卸载后，点「移除失效记录」。确认页会列出缺失的卸载程序和目标注册表路径。全机登记影响所有用户，可能需要以管理员身份运行。
+2. 点「备份并移除记录」。净卸会复核卸载程序和登记内容，通过 Windows 注册表事务将该项备份至同一注册表视图的 `SOFTWARE\RustClean-Uninstall-<UUID>\<原键名>`，校验后移除原登记。文件和其他配置不会随之删除。
+3. 净卸会继续扫描残留。逐项核对后再隔离所需项目。误移除时，在「隔离区」恢复安装记录即可。恢复仅重建登记，不会重新安装软件，也不会覆盖重新创建的键。
+
+只处理本地固定磁盘上明确缺失的 EXE 卸载入口和小型、无子键的登记。遇到 MSI、系统组件、更新、不同的静默卸载入口、链接或无法核验的记录时停止。此操作不参加批量卸载和自动清理。「路径失效」同时包含安装目录失效和卸载器缺失。
+
 ### 注册表配置和隔离期限
 
 - 仅当已登记的软件或本次卸载快照能提供发布者和产品名时，才会尝试匹配 `HKCU\Software\<发布者>\<产品名>`。符合条件的配置叶键会列入「当前用户的注册表配置」，默认不勾选。系统保留路径、包含子键或链接的项、存在同名冲突的项不提供隔离。
@@ -47,6 +57,7 @@ $rc = ".\dist\RustClean.exe"
 & $rc --help | Out-Host
 & $rc list --json | ConvertFrom-Json
 & $rc list --broken | Out-Host
+& $rc list --missing-uninstaller --json | ConvertFrom-Json
 & $rc search "微信" | Out-Host
 & $rc info --path "D:\Apps\Example" | Out-Host
 & $rc processes --path "D:\Apps\Example" --json | ConvertFrom-Json
@@ -85,12 +96,13 @@ $env:CARGO_HOME = "$PWD\.cargo-home"
 
 脚本运行格式检查、Release 工作区测试、严格 Clippy 和编译，然后核对进程查询、目录联接、路径和只读预览，把可执行文件复制到 dist。常规构建可用 `cargo build --release --locked`。
 
-默认测试不写注册表。以下独立集成测试会在当前用户 Software 下创建随机命名的易失测试键，验证隔离、冲突保护、恢复和清空，测试结束后清理测试键。
+默认测试不写注册表。以下独立集成测试会在当前用户 Software 下分别创建随机命名的配置测试键和模拟卸载登记，验证隔离、冲突保护、恢复和清空，测试结束后清理测试键。
 
 ```powershell
 cargo test --locked --workspace --release --lib registry_round_trip -- --ignored --exact
+cargo test --locked --workspace --release --lib registration::registration_round_trip -- --ignored --exact
 ```
 
 ## 当前版本边界
 
-v0.2.0 尚未实现系统级注册表、服务和计划任务清理、占用文件的重启删除、安装监控及商店应用支持。界面英文翻译、窗口偏好和完整报告统计仍待完善。暂无真实软件卸载、跨账户权限、Windows 10 兼容性和大规模性能验收。规划见 [设计与验收](docs/设计与验收.md)。
+除明确失效的单条卸载登记外，暂不支持系统级注册表清理。服务和计划任务清理、占用文件的重启删除、安装监控及商店应用支持尚未实现。界面英文翻译、窗口偏好和完整报告统计仍待完善。暂无真实软件卸载、跨账户权限、Windows 10 兼容性和大规模性能验收。规划见 [设计与验收](docs/设计与验收.md)。

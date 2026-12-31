@@ -72,6 +72,11 @@ fn registration_round_trip() {
     assert!(!app.missing());
     assert_eq!(app.missing_uninstaller.as_deref(), Some(missing.as_path()));
     let db = Store::at(Path::new(":memory:")).unwrap();
+    key.set_value("QuietUninstallString", &exe.to_str().unwrap())
+        .unwrap();
+    assert!(registration::preview(&app).is_err());
+    key.set_value("QuietUninstallString", &format!("{command} /silent"))
+        .unwrap();
     let snapshot = registration::preview(&app).unwrap();
     key.set_value("Size", &99u32).unwrap();
     assert!(remove_registration(&db, &app, &snapshot).is_err());
