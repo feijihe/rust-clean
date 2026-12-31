@@ -34,6 +34,7 @@ enum Pending {
     Restore(String),
 }
 struct Desk {
+    processes: Vec<win::process::Running>,
     selected: BTreeSet<usize>,
     batch: Vec<(Software, String, Vec<Item>)>,
     apps: Vec<Software>,
@@ -94,6 +95,7 @@ impl Desk {
         })
         .detach();
         let mut this = Self {
+            processes: vec![],
             selected: BTreeSet::new(),
             batch: Vec::new(),
             apps: vec![],
@@ -165,13 +167,13 @@ impl Desk {
                                 s.scan(cx)
                             }
                             Ok(a) => {
+                                s.active = Some(a.clone());
                                 if verb == "uninstall" {
                                     match engine::preview(&a) {
-                                        Ok(_) => s.pending = Some(Pending::Official(true)),
+                                        Ok(_) => s.prepare(Pending::Official(true), cx),
                                         Err(e) => s.status = e,
                                     }
                                 }
-                                s.active = Some(a)
                             }
                             Err(e) => s.status = e,
                         }
@@ -319,6 +321,34 @@ impl Desk {
             }
         })
         .detach()
+    }
+    fn prepare(&mut self, action: Pending, cx: &mut Cx) {
+        if self.busy {
+            return;
+        }
+        let paths: Vec<_> = match &action {
+            Pending::Batch(apps) => apps.iter().filter_map(|a| a.location.clone()).collect(),
+            Pending::Official(_) => self
+                .active
+                .iter()
+                .filter_map(|a| a.location.clone())
+                .collect(),
+            Pending::Move => self
+                .checked
+                .iter()
+                .map(|&i| self.results[i].path.clone())
+                .collect(),
+            _ => vec![],
+        };
+        self.task(
+            "检查正在运行的程序…",
+            move || win::process::running(&paths),
+            move |s, rows, _| {
+                s.processes = rows;
+                s.pending = Some(action);
+            },
+            cx,
+        )
     }
     fn execute(&mut self, cx: &mut Cx) {
         if self.busy {
@@ -666,7 +696,7 @@ impl Desk {
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if let Some(a) = &s.active {
                                 match engine::preview(a) {
-                                    Ok(_) => s.pending = Some(Pending::Official(deep)),
+                                    Ok(_) => s.prepare(Pending::Official(deep), cx),
                                     Err(e) => s.status = e,
                                 }
                                 cx.notify()
@@ -705,7 +735,7 @@ impl Desk {
                                             return;
                                         }
                                     }
-                                    s.pending = Some(Pending::Batch(targets));
+                                    s.prepare(Pending::Batch(targets), cx);
                                     cx.notify()
                                 })),
                         )
@@ -851,9 +881,7 @@ impl Desk {
                                         .on_click(cx.listener(|s, _, _, cx| {
                                             if let Some(a) = &s.active {
                                                 match engine::preview(a) {
-                                                    Ok(_) => {
-                                                        s.pending = Some(Pending::Official(true))
-                                                    }
+                                                    Ok(_) => s.prepare(Pending::Official(true), cx),
                                                     Err(e) => s.status = e,
                                                 }
                                                 cx.notify()
@@ -872,7 +900,7 @@ impl Desk {
                                 ))
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     if !s.checked.is_empty() {
-                                        s.pending = Some(Pending::Move)
+                                        s.prepare(Pending::Move, cx)
                                     }
                                     cx.notify()
                                 })),
@@ -1303,6 +1331,56 @@ impl Render for Desk {
                         .unwrap_or_default()
                 ),
             };
+            if matches!(p, Pending::Official(_) | Pending::Batch(_) | Pending::Move)
+                && !self.processes.is_empty()
+            {
+                let action = p.clone();
+                let mut list = v_flex()
+                    .id("running")
+                    .max_h(px(164.))
+                    .overflow_y_scroll()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(self.tr(
+                                "以下程序仍在运行，请先保存工作",
+                                "Save your work before closing these programs",
+                            ))
+                            .child(
+                                Button::new("refresh-running")
+                                    .label(self.tr("重新检查", "Recheck"))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.prepare(action.clone(), cx)
+                                    })),
+                            ),
+                    );
+                for (i, proc) in self.processes.iter().enumerate() {
+                    let proc = proc.clone();
+                    list = list.child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().truncate().text_xs().child(proc.label()))
+                            .child(
+                                Button::new(("close-proc", i))
+                                    .label(self.tr("请求正常关闭", "Request close"))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.status = match win::process::request_close(&proc) {
+                                            Ok(0) => {
+                                                "没有可关闭的窗口，请手动退出后重新检查".into()
+                                            }
+                                            Ok(n) => format!(
+                                                "已向 {n} 个窗口发送请求，请处理保存提示后重新检查"
+                                            ),
+                                            Err(e) => e,
+                                        };
+                                        cx.notify()
+                                    })),
+                            ),
+                    );
+                }
+                main = main.child(list);
+            }
             main = main
                 .child(
                     div()

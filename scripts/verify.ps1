@@ -11,6 +11,9 @@ try {
     Invoke-CheckedCargo clippy --locked --workspace --release --all-targets '--' -D warnings
     Invoke-CheckedCargo build --locked --release
     $exe = Join-Path $PWD 'target\release\rustclean.exe'
+    $shellPath = (Get-Process -Id $PID).Path
+    $running = @(& $exe processes --path $shellPath --json | ConvertFrom-Json)
+    if ($PID -notin $running.pid) { throw 'Current shell was not detected' }
     $apps = @(& $exe list --json | ConvertFrom-Json)
     if (!$apps.Count -or !$apps[0].id) { throw 'Failed to enumerate Windows applications' }
     $id = [guid]::NewGuid().ToString('N')

@@ -208,6 +208,18 @@ pub fn quarantine(a: &App, items: &[Item]) -> Result<Vec<String>> {
             return Err("项目已变化或受保护，请重新扫描".into());
         }
     }
+    let paths: Vec<_> = items.iter().map(|i| i.path.clone()).collect();
+    let active = win::process::running(&paths)?;
+    if !active.is_empty() {
+        return Err(format!(
+            "以下程序仍在运行，请保存工作并退出后重试\n{}",
+            active
+                .iter()
+                .map(|p| p.label())
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
     items
         .iter()
         .map(|i| rc_quarantine::isolate(&db, a, &all, i))

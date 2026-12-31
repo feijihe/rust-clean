@@ -47,6 +47,8 @@ enum Cmd {
     Search { query: String },
     /// 显示软件详情和卸载记录
     Info(Target),
+    /// 列出该程序目录中仍在运行的进程
+    Processes(Target),
     /// 扫描关联文件，允许输入已删除的软件名称
     Scan {
         #[command(flatten)]
@@ -190,6 +192,32 @@ pub fn run() -> Result<()> {
                 .collect::<Vec<_>>(),
             json,
         ),
+        Cmd::Processes(t) => {
+            let path = if let Some(p) = &t.path {
+                p.canonicalize().map_err(|e| e.to_string())?
+            } else {
+                win::resolve(&win::list(), t.text())?
+                    .location
+                    .ok_or("没有安装路径，请指定 --path")?
+            };
+            let rows = win::process::running(&[path])?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &rows
+                            .iter()
+                            .map(|p| serde_json::json!({"pid":p.pid,"image":p.image}))
+                            .collect::<Vec<_>>()
+                    )
+                    .unwrap()
+                )
+            } else {
+                for p in rows {
+                    println!("{}", p.label())
+                }
+            }
+        }
         Cmd::Info(t) => {
             let a = win::resolve(&win::list(), t.text())?;
             if !json {
@@ -243,6 +271,11 @@ pub fn run() -> Result<()> {
                 return choose(&a, &all, &select, dry_run, json);
             }
             let cmd = engine::preview(&a)?;
+            if let Some(path) = &a.location {
+                for p in win::process::running(std::slice::from_ref(path))? {
+                    eprintln!("仍在运行，请先保存工作  {}", p.label())
+                }
+            }
             if dry_run {
                 if json {
                     apps(&[a], true)
